@@ -5,6 +5,7 @@ that matter to a user: no key, a refused request, a failed job, an unknown forma
 delete.
 """
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -154,6 +155,9 @@ def test_transcribe_uploads_waits_and_saves_the_formats(
     assert manifest["source_file"] == "clip.mp3"
     assert manifest["state"] == "COMPLETED"
     assert manifest["formats"] == ["json", "srt"]
+    expected = hashlib.sha256(b'{"words": []}').hexdigest()
+    assert manifest["files"]["transcript.json"]["sha256"] == expected
+    assert "clip.mp3" in (out_dir / "INDEX.md").read_text(encoding="utf-8")
     assert f"job {JOB} created" in text
     assert "state COMPLETED" in text
 

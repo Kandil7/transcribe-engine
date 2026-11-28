@@ -139,8 +139,8 @@ In a second terminal, with the key from `make seed` in `TE_API_KEY`:
 make demo FILE=path/to/arabic-audio.mp3
 ```
 
-This uploads the file, waits for the job, and writes `out/<job id>.json`. The same thing, with subtitles
-and chapters too, is `uv run te transcribe FILE` (see [Command line](#command-line-te)).
+This uploads the file, waits for the job, and writes every format into `out/<clip>--<job>/`, the same layout as
+`uv run te transcribe FILE --formats json,txt,srt,vtt --chapters` (see [Command line](#command-line-te)).
 
 > [!NOTE]
 > **Windows:** use Git Bash or PowerShell with `make` available. `make seed` keeps the key in `.env.local`,
@@ -201,9 +201,10 @@ A failure prints one line on stderr, with the API's error code, and exits 1.
 **Where the output goes.** `te transcribe` writes one folder per job, named after the clip and the first eight
 characters of the job id, for example `out/chapter8_001--01234567/`. Inside are `transcript.json`, `transcript.txt`,
 `subtitles.srt`, `subtitles.vtt` (and `chapters.json` with `--chapters`), plus `manifest.json` with the job id, the
-source file name and the state. `uv run te outputs` lists the job folders, newest first. Older loose files are in
-`out/_legacy/`. `python -m transcribe_engine.cli`
-runs the same command.
+source file name, the state, and a SHA-256 checksum for each file. `out/INDEX.md` lists every job, newest first.
+`uv run te outputs` lists the job folders; `uv run te outputs --verify` checks each file against its checksum and
+exits 1 when a file is missing or changed; `uv run te outputs --index` rewrites `INDEX.md`. Older loose files are in
+`out/_legacy/`. `python -m transcribe_engine.cli` runs the same command.
 
 ## Using the API
 
@@ -354,7 +355,7 @@ D-069). It is not verified on a GPU yet.
 | `make migrate` | Apply Alembic migrations. |
 | `make seed` | Create the local tenant and API key. |
 | `make dev` | The API and the cpu and gpu workers, with logs. Start the `publisher` and `sweeper` roles separately: `python -m transcribe_engine.worker publisher`. |
-| `make demo FILE=…` | Upload a file and save the JSON result to `out/`. |
+| `make demo FILE=…` | Upload a file and save every format (json, txt, srt, vtt, chapters) to `out/<clip>--<job>/`. |
 | `make openapi` | Regenerate `docs/openapi.json`. |
 | `make gpu-torch` / `make gpu-check` | CUDA torch for this machine, and a GPU check (see above). |
 | `make eval` | Evaluation harness on the dev set (needs a reference set and a GPU; see R-001). |
