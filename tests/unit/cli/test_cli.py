@@ -244,3 +244,18 @@ def test_wait_times_out_with_a_clear_error(monkeypatch: pytest.MonkeyPatch, caps
 def test_unknown_command_is_an_argparse_error(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     with pytest.raises(SystemExit):
         cli.main(["nonsense"], out=io.StringIO())
+
+
+def test_an_unreachable_api_is_one_line_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _install(monkeypatch, refuse)
+    code, _ = _run(["search", "x"], monkeypatch)
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "the API did not answer" in err
+    assert "te dev" in err
+    assert "Traceback" not in err
