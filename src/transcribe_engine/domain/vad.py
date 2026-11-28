@@ -174,3 +174,41 @@ def _windows(start: int, end: int, cap: int, overlap: int) -> list[SampleSpan]:
             return windows
         previous_end = window_end
         position += step
+
+
+def detection_windows(total_samples: int, window: int, overlap: int) -> tuple[SampleSpan, ...]:
+    """Windows that cover [0, total) for the VAD, each `window` long and overlapping the next by
+    `overlap` samples, so a speech region cut by one window's edge is seen whole by the next.
+
+    A file shorter than one window is one window. The last window ends exactly at the total."""
+    if total_samples <= 0:
+        return ()
+    if window <= overlap or window <= 0:
+        raise ValueError("window must be longer than the overlap")
+    if total_samples <= window:
+        return (SampleSpan(0, total_samples),)
+    step = window - overlap
+    spans: list[SampleSpan] = []
+    start = 0
+    while True:
+        end = min(start + window, total_samples)
+        spans.append(SampleSpan(start, end, overlap_with_prev=overlap if start else 0))
+        if end == total_samples:
+            return tuple(spans)
+        start += step
+
+
+def union_regions(regions: Sequence[SpeechRegion]) -> tuple[SpeechRegion, ...]:
+    """Regions from overlapping windows, as one sorted list; overlapping or touching ones merge."""
+    merged: list[SpeechRegion] = []
+    for region in sorted(regions, key=lambda r: (r.start_sample, r.end_sample)):
+        if merged and region.start_sample <= merged[-1].end_sample:
+            last = merged[-1]
+            merged[-1] = SpeechRegion(
+                last.start_sample,
+                max(last.end_sample, region.end_sample),
+                max(last.prob, region.prob),
+            )
+        else:
+            merged.append(region)
+    return tuple(merged)
