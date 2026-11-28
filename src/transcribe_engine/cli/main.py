@@ -30,6 +30,7 @@ from typing import Any, TextIO
 import httpx
 
 from transcribe_engine.cli.api import ApiClient, CliError
+from transcribe_engine.cli.batch import BatchResult, completed_names, media_files
 from transcribe_engine.cli.doctor import CheckResult, run_checks
 from transcribe_engine.cli.outputs import (
     CHAPTERS_FILE,
@@ -128,37 +129,84 @@ def _doctor(args: argparse.Namespace, out: Out, _: Confirm) -> int:
 # --- transcribe a file ---------------------------------------------------------------------------
 
 
-def _transcribe(args: argparse.Namespace, out: Out, _: Confirm) -> int:
-    formats = _parse_formats(args.formats)
-    unknown = [f for f in formats if f not in RESULT_FORMATS | SUBTITLE_FORMATS]
+def _check_formats(text: str) -> None:
+    unknown = [f for f in _parse_formats(text) if f not in RESULT_FORMATS | SUBTITLE_FORMATS]
     if unknown:
         raise CliError(f"unknown format(s): {', '.join(unknown)}")
-    path = Path(args.file)
+
+
+def _transcribe(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    _check_formats(args.formats)
     with _client(args) as client:
-        upload_id = client.upload(path)
-        _write(out, f"uploaded {path.name}")
-        job_id = client.create_job(
-            upload_id,
-            language=args.language,
-            engine=args.engine,
-            diarization=args.diarization,
-            speakers=args.speakers,
-        )
-        _write(out, f"job {job_id} created")
-        if args.no_wait:
-            _write(out, job_id)
-            return 0
-        job = client.wait(job_id, on_state=_progress_printer(out), timeout_s=args.timeout)
-        if job["state"] != "COMPLETED":
-            warnings = ", ".join(job.get("warnings") or []) or "none"
-            raise CliError(
-                f"job {job_id} ended {job['state']} (error {job.get('error_code') or '-'}; "
-                f"warnings {warnings})"
-            )
-        for warning in job.get("warnings") or []:
-            _write(out, f"warning: {warning}")
-        _save_formats(client, job_id, path.name, list(job.get("warnings") or []), args, out)
+        _transcribe_file(client, Path(args.file), args, out, wait=not args.no_wait)
     return 0
+
+
+def _transcribe_file(
+    client: ApiClient, path: Path, args: argparse.Namespace, out: Out, *, wait: bool
+) -> None:
+    """Upload one file, then (if `wait`) wait for its job and save the formats.
+
+    Raises CliError when the job fails."""
+    upload_id = client.upload(path)
+    _write(out, f"uploaded {path.name}")
+    job_id = client.create_job(
+        upload_id,
+        language=args.language,
+        engine=args.engine,
+        diarization=args.diarization,
+        speakers=args.speakers,
+    )
+    _write(out, f"job {job_id} created")
+    if not wait:
+        _write(out, job_id)
+        return
+    job = client.wait(job_id, on_state=_progress_printer(out), timeout_s=args.timeout)
+    if job["state"] != "COMPLETED":
+        warnings = ", ".join(job.get("warnings") or []) or "none"
+        raise CliError(
+            f"job {job_id} ended {job['state']} (error {job.get('error_code') or '-'}; "
+            f"warnings {warnings})"
+        )
+    for warning in job.get("warnings") or []:
+        _write(out, f"warning: {warning}")
+    _save_formats(client, job_id, path.name, list(job.get("warnings") or []), args, out)
+
+
+def _transcribe_dir(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    _check_formats(args.formats)
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        raise CliError(f"not a folder: {folder}")
+    files = media_files(folder, args.recursive)
+    if not files:
+        raise CliError(f"no audio or video files in {folder}")
+    already_done = frozenset() if args.force else completed_names(Path(args.out))
+    result = BatchResult()
+    with _client(args) as client:
+        for number, path in enumerate(files, 1):
+            label = f"[{number}/{len(files)}] {path.name}"
+            if path.name in already_done:
+                result.skipped += 1
+                _write(out, f"{label}: already completed, skipped (use --force to redo)")
+                continue
+            _write(out, label)
+            try:
+                _transcribe_file(client, path, args, out, wait=True)
+            except httpx.TransportError:
+                raise  # the API is not reachable: every later file would fail the same way
+            except (CliError, httpx.HTTPError) as error:
+                result.failures.append(f"{path.name}: {error}")
+                _write(out, f"  failed: {error}")
+                if args.stop_on_error:
+                    _write(out, "stopped at the first failure (--stop-on-error)")
+                    break
+                continue
+            result.done += 1
+    _write(out, result.summary())
+    for line in result.failures:
+        _write(out, f"  failed: {line}")
+    return result.exit_code
 
 
 def _parse_formats(text: str) -> list[str]:
@@ -374,20 +422,42 @@ def _add_local(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sub.add_parser("doctor", help="check the local setup and say what to fix")
 
 
+def _add_job_options(p: argparse.ArgumentParser) -> None:
+    """The options every transcription command takes, defined once for both commands."""
+    p.add_argument("--language", default="ar", help="language code (default: ar)")
+    p.add_argument("--engine", help="ASR engine, if you want to pin one")
+    p.add_argument("--diarization", action="store_true", help="label speakers")
+    p.add_argument("--speakers", type=int, help="number of speakers, 1 to 10")
+    p.add_argument("--formats", default=DEFAULT_FORMATS, help="json,canonical,txt,md,csv,srt,vtt")
+    p.add_argument("--profile", default="broadcast", choices=PROFILES, help="subtitle profile")
+    p.add_argument("--numerals", default="western", choices=NUMERALS)
+    p.add_argument("--chapters", action="store_true", help="also save the chapters as JSON")
+    p.add_argument("--out", default="out", help="output folder (default: out)")
+    p.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait per file")
+
+
 def _add_transcribe(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     t = sub.add_parser("transcribe", help="upload a file, wait for it, and save the formats")
     t.add_argument("file", help="an audio or video file")
-    t.add_argument("--language", default="ar", help="language code (default: ar)")
-    t.add_argument("--engine", help="ASR engine, if you want to pin one")
-    t.add_argument("--diarization", action="store_true", help="label speakers")
-    t.add_argument("--speakers", type=int, help="number of speakers, 1 to 10")
-    t.add_argument("--formats", default=DEFAULT_FORMATS, help="json,canonical,txt,md,csv,srt,vtt")
-    t.add_argument("--profile", default="broadcast", choices=PROFILES, help="subtitle profile")
-    t.add_argument("--numerals", default="western", choices=NUMERALS)
-    t.add_argument("--chapters", action="store_true", help="also save the chapters as JSON")
-    t.add_argument("--out", default="out", help="output folder (default: out)")
-    t.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
+    _add_job_options(t)
     t.add_argument("--no-wait", action="store_true", help="print the job id and return")
+
+
+def _add_transcribe_dir(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    b = sub.add_parser(
+        "transcribe-dir", help="transcribe every audio or video file in a folder, one at a time"
+    )
+    b.add_argument("folder", help="a folder of audio or video files")
+    b.add_argument("--recursive", action="store_true", help="include subfolders")
+    b.add_argument(
+        "--force", action="store_true", help="transcribe files that already have a completed job"
+    )
+    b.add_argument(
+        "--stop-on-error",
+        action="store_true",
+        help="stop at the first failed file (default: go on)",
+    )
+    _add_job_options(b)
 
 
 def _add_jobs(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -443,6 +513,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     _add_local(sub)
     _add_transcribe(sub)
+    _add_transcribe_dir(sub)
     _add_jobs(sub)
     _add_reads(sub)
     _add_search(sub)
@@ -453,6 +524,7 @@ HANDLERS: dict[str, Handler] = {
     **dict.fromkeys(LOCAL_COMMANDS, _local),
     "doctor": _doctor,
     "transcribe": _transcribe,
+    "transcribe-dir": _transcribe_dir,
     "status": _status,
     "wait": _wait,
     "cancel": _action("cancel", "cancel requested for {job}"),
