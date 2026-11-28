@@ -173,6 +173,12 @@ class S3ObjectStorage:
                     Key=key,
                     UploadId=upload_id,
                 )
+            # Close the stream now: a generator that reads a file keeps it open until it
+            # is closed, and on Windows an open file cannot be deleted by the cleanup.
+            close = getattr(chunks, "aclose", None)
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    await close()
             raise
 
     async def _upload_part(
