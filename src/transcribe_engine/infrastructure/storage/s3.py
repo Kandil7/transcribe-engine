@@ -5,6 +5,7 @@ The Port stays async. Library errors (ClientError, BotoCoreError) become domain 
 """
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
@@ -24,6 +25,7 @@ SSE_ALGORITHM: Literal["AES256"] = "AES256"  # every put is encrypted at rest (S
 MAX_UPLOAD_BYTES = 2 * 2**30  # D-015
 MAX_UPLOAD_EXPIRY = timedelta(minutes=15)  # S07: links are valid 15 minutes (D-015)
 _DELETE_BATCH = 1000  # S3 accepts at most 1000 keys per DeleteObjects call
+MIN_PART_BYTES = 5 * 2**20  # S3 multipart: every part but the last is at least 5 MiB
 _NOT_FOUND = frozenset({"404", "NoSuchKey", "NotFound"})
 _TRANSIENT = frozenset({"SlowDown", "RequestTimeout", "ServiceUnavailable", "InternalError"})
 
@@ -122,15 +124,69 @@ class S3ObjectStorage:
             yield chunk
 
     async def put(self, key: str, data: bytes | AsyncIterator[bytes]) -> None:
-        # The iterator form buffers the whole object; multipart upload is a follow-up (BUILD_LOG).
-        payload = data if isinstance(data, bytes) else b"".join([c async for c in data])
-        await _call(
-            self._client.put_object,
+        """Store one object. A stream goes up as a multipart upload in parts of at least 5 MiB, so
+        memory stays bounded by a part, not by the file (the whole-file join was the cause of a
+        MemoryError on long clips)."""
+        if isinstance(data, bytes):
+            await _call(
+                self._client.put_object,
+                Bucket=self._bucket,
+                Key=key,
+                Body=data,
+                ServerSideEncryption=SSE_ALGORITHM,
+            )
+            return
+        await self._put_multipart(key, data)
+
+    async def _put_multipart(self, key: str, chunks: AsyncIterator[bytes]) -> None:
+        created = await _call(
+            self._client.create_multipart_upload,
             Bucket=self._bucket,
             Key=key,
-            Body=payload,
             ServerSideEncryption=SSE_ALGORITHM,
         )
+        upload_id = str(created["UploadId"])
+        parts: list[dict[str, object]] = []
+        try:
+            pending = bytearray()
+            async for chunk in chunks:
+                pending.extend(chunk)
+                if len(pending) >= MIN_PART_BYTES:
+                    parts.append(await self._upload_part(key, upload_id, len(parts) + 1, pending))
+                    pending = bytearray()
+            # The last part may be smaller than 5 MiB; an empty file still needs one (empty) part.
+            if pending or not parts:
+                parts.append(await self._upload_part(key, upload_id, len(parts) + 1, pending))
+            await _call(
+                self._client.complete_multipart_upload,
+                Bucket=self._bucket,
+                Key=key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+            )
+        except BaseException:
+            # Leave no half-written upload behind; the original error is the one to report.
+            with contextlib.suppress(Exception):
+                await _call(
+                    self._client.abort_multipart_upload,
+                    Bucket=self._bucket,
+                    Key=key,
+                    UploadId=upload_id,
+                )
+            raise
+
+    async def _upload_part(
+        self, key: str, upload_id: str, number: int, body: bytearray
+    ) -> dict[str, object]:
+        response = await _call(
+            self._client.upload_part,
+            Bucket=self._bucket,
+            Key=key,
+            UploadId=upload_id,
+            PartNumber=number,
+            Body=bytes(body),
+        )
+        return {"ETag": response["ETag"], "PartNumber": number}
 
     async def delete(self, key: str) -> bool:
         """Delete one object; True if it existed. Idempotent (S21)."""
