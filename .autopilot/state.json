@@ -124,10 +124,10 @@
     },
     "S13": {
       "status": "partial",
-      "branch": "feat/S13-audio-profiling-routing",
-      "merged": null,
+      "branch": null,
+      "merged": "PR #85 (no-speech completion, D-093)",
       "tag": null,
-      "notes": "Routing domain done (AC-1, AC-2, D-044). Profiler and enhancer adapters blocked on licenses (R-004, Q2). Wiring (AC-3, AC-5, AC-6) not started."
+      "notes": "Routing domain (AC-1, AC-2). AC-3: a file with no speech completes with the no_speech warning and no ASR call (D-093; the rule is no speech region, not the 2 percent ratio). AC-4 (profiler contract) and AC-5 (feed the original audio) wait for profiler adapters (R-004). AC-6 (split a stereo file) needs a stereo path the normalizer does not have."
     },
     "S14": {
       "status": "partial",
@@ -174,9 +174,9 @@
     "S20": {
       "status": "partial",
       "branch": null,
-      "merged": "7b8c5dc",
+      "merged": "PR #86 (metrics, D-094)",
       "tag": null,
-      "notes": "Merged via PR #35 (rebase). Outbox in terminal transactions (AC-1 integration), signed pinned delivery with SSRF guard and leases (D-053), retries to 24 h (AC-4), JSON logs (AC-5), metrics registered (AC-6), alert rules with promtool CI job (AC-7; promtool not run locally, R-006). Partial: cache counters and per-stage RTF not wired (see BUILD_LOG S20); OpenTelemetry exporter not built (D-052). Secret encryption is a precondition of the writer, not built (D-066, R-012). Publisher HTTP client now closed on shutdown."
+      "notes": "Outbox, signed delivery, retries, logs, alert rules (AC-1 to AC-5, AC-7 in CI). Pipeline metrics now recorded through a port: segments, cache lookups and hits, ASR stage real-time factor (D-094). Suspect-segment metric not recorded (the hallucination rules are not wired into the pipeline). promtool is not run locally (R-006); the alerts CI job runs it. OpenTelemetry exporter not built (D-052)."
     },
     "S21": {
       "status": "partial",

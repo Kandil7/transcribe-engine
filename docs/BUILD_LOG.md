@@ -1103,3 +1103,15 @@ Branch: feat/S22-realign-corrections   Merged: a45c267 (PR #82)
 - Verification: make check 381 passed; the integration suite ran in CI on the PR (passed).
 - Not done: events (S20); training export (R-013).
 
+## S13 — no-speech completion (PR #85), 2026-11-28
+Branch: feat/S13-no-speech   Merged: PR #85
+- AC-3: a file with no speech region completes with the no_speech warning and no ASR call (D-093). The 2 percent ratio is not applied: on long files it would drop real speech.
+- Verification: make check 383 passed; the integration suite passed in CI.
+- Not done: AC-4 and AC-5 (profiler adapters, R-004); AC-6 (stereo path).
+
+## S20 — pipeline metrics (PR #86), 2026-11-28
+Branch: feat/S20-pipeline-metrics   Merged: PR #86
+- Built: a PipelineMetrics port with a Prometheus adapter and a contract suite. Segments, cache lookups and hits, and the ASR stage real-time factor are recorded (D-094).
+- Verification: make check 388 passed; the integration suite passed in CI.
+- Not done: suspect-segment metric; OpenTelemetry exporter; promtool run locally (R-006, CI job only).
+
