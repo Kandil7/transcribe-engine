@@ -88,13 +88,13 @@ def test_search_prints_hits_with_a_deep_link(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_search_without_hits_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install(monkeypatch, lambda r: httpx.Response(200, json={"hits": []}))
+    _install(monkeypatch, lambda _: httpx.Response(200, json={"hits": []}))
     code, text = _run(["search", "zzz"], monkeypatch)
     assert (code, text.strip()) == (0, "no hits")
 
 
 def test_no_key_is_one_line_and_exit_one(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
-    _install(monkeypatch, lambda r: httpx.Response(200, json={"hits": []}))
+    _install(monkeypatch, lambda _: httpx.Response(200, json={"hits": []}))
     code, _ = _run(["search", "x"], monkeypatch, key=None)
     assert code == 1
     assert "TE_API_KEY is not set" in capsys.readouterr().err
@@ -104,7 +104,7 @@ def test_a_refused_request_shows_the_problem_code(
     monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     problem = {"type": "x", "title": "Job not found", "status": 404, "code": "job_not_found"}
-    _install(monkeypatch, lambda r: httpx.Response(404, json=problem))
+    _install(monkeypatch, lambda _: httpx.Response(404, json=problem))
     code, _ = _run(["status", JOB], monkeypatch)
     assert code == 1
     assert "HTTP 404 job_not_found: Job not found" in capsys.readouterr().err
@@ -193,7 +193,7 @@ def test_an_unknown_format_is_refused_before_any_request(
 ) -> None:
     audio = tmp_path / "a.mp3"
     audio.write_bytes(b"x")
-    seen = _install(monkeypatch, lambda r: httpx.Response(500))
+    seen = _install(monkeypatch, lambda _: httpx.Response(500))
     code, _ = _run(["transcribe", str(audio), "--formats", "pdf"], monkeypatch)
     assert code == 1
     assert seen == []
@@ -201,7 +201,7 @@ def test_an_unknown_format_is_refused_before_any_request(
 
 
 def test_delete_asks_first_and_does_nothing_on_no(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = _install(monkeypatch, lambda r: httpx.Response(202, json=_DELETED))
+    seen = _install(monkeypatch, lambda _: httpx.Response(202, json=_DELETED))
     out = io.StringIO()
     monkeypatch.setenv("TE_API_KEY", KEY)
     code = cli.main(["--api-url", API, "delete", JOB], out=out, confirm=lambda _: "no")
@@ -211,7 +211,7 @@ def test_delete_asks_first_and_does_nothing_on_no(monkeypatch: pytest.MonkeyPatc
 
 
 def test_delete_with_yes_requests_deletion(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = _install(monkeypatch, lambda r: httpx.Response(202, json=_DELETED))
+    seen = _install(monkeypatch, lambda _: httpx.Response(202, json=_DELETED))
     code, text = _run(["delete", JOB, "--yes"], monkeypatch)
     assert code == 0
     assert [r.method for r in seen] == ["DELETE"]
@@ -236,14 +236,14 @@ def test_subtitles_pass_profile_and_numerals(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_chapters_youtube_format_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = "00:00 مقدمة\n01:00 فصل\n02:00 ختام\n"
-    _install(monkeypatch, lambda r: httpx.Response(200, content=lines.encode("utf-8")))
+    _install(monkeypatch, lambda _: httpx.Response(200, content=lines.encode("utf-8")))
     code, text = _run(["chapters", JOB, "--format", "youtube"], monkeypatch)
     assert code == 0
     assert text.splitlines()[0] == "00:00 مقدمة"
 
 
 def test_wait_times_out_with_a_clear_error(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
-    processing = httpx.MockTransport(lambda r: httpx.Response(200, json=_job_body("PROCESSING")))
+    processing = httpx.MockTransport(lambda _: httpx.Response(200, json=_job_body("PROCESSING")))
     client = ApiClient(API, KEY, transport=processing)
     ticks = iter([0.0, 100.0, 200.0])
     with pytest.raises(CliError, match="did not finish"):
