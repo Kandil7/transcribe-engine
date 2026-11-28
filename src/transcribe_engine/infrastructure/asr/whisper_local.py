@@ -59,6 +59,9 @@ class WhisperLocalASR:
         self._device = device
         self._pipeline = pipeline
         self._load_lock = asyncio.Lock()
+        # One generate call at a time. Concurrent calls each hold their own decoder memory, and
+        # that ran the GPU out of memory on the 81-minute clip (D-096).
+        self._inference = asyncio.Lock()
         self._load_error: PermanentError | None = (
             None  # a failed load is remembered, not retried (review)
         )
@@ -74,12 +77,13 @@ class WhisperLocalASR:
         if samples.size == 0:
             return ()
         pipeline = await self._ensure_pipeline()
-        output = await asyncio.to_thread(
-            _run,
-            pipeline,
-            samples,
-            _LANGUAGE_NAMES.get(language, language),
-        )
+        async with self._inference:
+            output = await asyncio.to_thread(
+                _run,
+                pipeline,
+                samples,
+                _LANGUAGE_NAMES.get(language, language),
+            )
         try:
             return words_from_output(output, chunk.sample_rate)
         except (AttributeError, TypeError, ValueError) as exc:
