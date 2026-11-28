@@ -15,8 +15,8 @@ import pytest
 from alembic import command
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+from testcontainers.community.minio import MinioContainer
 from testcontainers.community.postgres import PostgresContainer
-from testcontainers.minio import MinioContainer
 
 from tests.integration.test_migrations import _alembic_config
 
