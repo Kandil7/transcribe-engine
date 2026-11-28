@@ -177,7 +177,7 @@ def index_markdown(jobs: Sequence[tuple[dict[str, Any], Path]]) -> str:
         "Written by `te`; do not edit. Newest first. Each manifest.json holds the checksums.",
         "",
         "| Written | State | Clip | Formats | Folder |",
-        "|---|---|---|---|---|",
+        "| --- | --- | --- | --- | --- |",
     ]
     for manifest, folder in jobs:
         written = str(manifest.get("written_at", "?"))
