@@ -6,6 +6,7 @@ domain event: TransientError retries, PermanentError fails the job.
 """
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -15,6 +16,8 @@ from transcribe_engine.domain.errors import PermanentError, TransientError
 from transcribe_engine.domain.jobs import ErrorCode, Job, JobEvent, JobState, Transition, transition
 
 __all__ = ["run_once"]
+
+_log = logging.getLogger(__name__)
 
 Handler = Callable[[Job], Awaitable[Transition]]
 Sleep = Callable[[float], Awaitable[None]]
@@ -80,6 +83,9 @@ async def run_once(
             raise TypeError("handler must return a Transition")
         outcome = result
     except (TransientError, PermanentError) as error:
+        # The reason is logged, or a failed job leaves no trace of why it failed. The adapters keep
+        # audio and transcript text out of these messages (CLAUDE.md: never log transcript text).
+        _log.warning("job %s: %s: %s", job.id, type(error).__name__, error)
         outcome = _failure_transition(error, job)
     await queue.complete(lease, outcome)
     return True
