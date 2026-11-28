@@ -567,6 +567,17 @@ HANDLERS: dict[str, Handler] = {
 }
 
 
+def _utf8_output(stream: TextIO) -> None:
+    """Arabic titles must print everywhere.
+
+    On Windows a redirected stdout uses the legacy code page, which cannot encode them, and a long
+    folder run then stops at its first title. A stream that cannot be reconfigured (a test's
+    StringIO) is left alone."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -574,6 +585,8 @@ def main(
     confirm: Confirm = input,
 ) -> int:
     stream = out if out is not None else sys.stdout
+    _utf8_output(stream)
+    _utf8_output(sys.stderr)
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         return HANDLERS[args.command](args, stream, confirm)
