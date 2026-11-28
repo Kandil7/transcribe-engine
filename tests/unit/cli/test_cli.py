@@ -146,8 +146,14 @@ def test_transcribe_uploads_waits_and_saves_the_formats(
         ["transcribe", str(audio), "--formats", "json,srt", "--out", str(out_dir)], monkeypatch
     )
     assert code == 0, text
-    assert (out_dir / f"{JOB}.json").read_text(encoding="utf-8") == '{"words": []}'
-    assert "مرحبا" in (out_dir / f"{JOB}.srt").read_text(encoding="utf-8")
+    folder = out_dir / f"clip--{JOB[:8]}"
+    assert (folder / "transcript.json").read_text(encoding="utf-8") == '{"words": []}'
+    assert "مرحبا" in (folder / "subtitles.srt").read_text(encoding="utf-8")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["job_id"] == JOB
+    assert manifest["source_file"] == "clip.mp3"
+    assert manifest["state"] == "COMPLETED"
+    assert manifest["formats"] == ["json", "srt"]
     assert f"job {JOB} created" in text
     assert "state COMPLETED" in text
 

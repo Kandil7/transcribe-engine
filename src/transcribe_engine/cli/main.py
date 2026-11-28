@@ -31,11 +31,19 @@ import httpx
 
 from transcribe_engine.cli.api import ApiClient, CliError
 from transcribe_engine.cli.doctor import CheckResult, run_checks
+from transcribe_engine.cli.outputs import (
+    CHAPTERS_FILE,
+    MANIFEST_FILE,
+    file_name_for,
+    folder_name_for,
+    manifest_for,
+    read_manifest,
+)
 
 __all__ = ["main", "run"]
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
-DEFAULT_FORMATS = "json,srt,vtt"
+DEFAULT_FORMATS = "json,txt,srt,vtt"
 RESULT_FORMATS = frozenset({"json", "canonical", "txt", "md", "csv"})
 SUBTITLE_FORMATS = frozenset({"srt", "vtt"})
 PROFILES = ("broadcast", "youtube", "social_vertical")
@@ -117,7 +125,7 @@ def _doctor(args: argparse.Namespace, out: Out, _: Confirm) -> int:
 
 
 def _transcribe(args: argparse.Namespace, out: Out, _: Confirm) -> int:
-    formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+    formats = _parse_formats(args.formats)
     unknown = [f for f in formats if f not in RESULT_FORMATS | SUBTITLE_FORMATS]
     if unknown:
         raise CliError(f"unknown format(s): {', '.join(unknown)}")
@@ -145,8 +153,12 @@ def _transcribe(args: argparse.Namespace, out: Out, _: Confirm) -> int:
             )
         for warning in job.get("warnings") or []:
             _write(out, f"warning: {warning}")
-        _save_formats(client, job_id, formats, args, out)
+        _save_formats(client, job_id, path.name, list(job.get("warnings") or []), args, out)
     return 0
+
+
+def _parse_formats(text: str) -> list[str]:
+    return [f.strip().lower() for f in text.split(",") if f.strip()]
 
 
 def _progress_printer(out: Out) -> Callable[[dict[str, Any]], None]:
@@ -162,20 +174,37 @@ def _progress_printer(out: Out) -> Callable[[dict[str, Any]], None]:
 
 
 def _save_formats(
-    client: ApiClient, job_id: str, formats: list[str], args: argparse.Namespace, out: Out
+    client: ApiClient,
+    job_id: str,
+    source_name: str,
+    warnings: list[str],
+    args: argparse.Namespace,
+    out: Out,
 ) -> None:
-    out_dir = Path(args.out)
+    formats = _parse_formats(args.formats)
+    folder = Path(args.out) / folder_name_for(source_name, job_id)
     for fmt in formats:
-        target = out_dir / f"{job_id}.{fmt}"
         if fmt in SUBTITLE_FORMATS:
             params = {"format": fmt, "profile": args.profile, "numerals": args.numerals}
             data = client.get_bytes(f"/v1/transcriptions/{job_id}/subtitles", params)
         else:
             data = client.get_bytes(f"/v1/transcriptions/{job_id}/result", {"format": fmt})
-        _save(data, target, out)
+        _save(data, folder / file_name_for(fmt), out)
     if args.chapters:
         data = client.get_bytes(f"/v1/transcriptions/{job_id}/chapters", {"format": "json"})
-        _save(data, out_dir / f"{job_id}.chapters.json", out)
+        _save(data, folder / CHAPTERS_FILE, out)
+    manifest = manifest_for(
+        job_id=job_id,
+        source_name=source_name,
+        state="COMPLETED",
+        warnings=warnings,
+        formats=formats + (["chapters"] if args.chapters else []),
+        profile=args.profile,
+        numerals=args.numerals,
+    )
+    body = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    _save(body, folder / MANIFEST_FILE, out)
+    _write(out, f"outputs in {folder.resolve()}")
 
 
 # --- jobs ----------------------------------------------------------------------------------------
@@ -251,6 +280,32 @@ def _chapters(args: argparse.Namespace, out: Out, _: Confirm) -> int:
 
 
 # --- search --------------------------------------------------------------------------------------
+
+
+def _outputs(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    root = Path(args.dir)
+    if not root.is_dir():
+        _write(out, f"no outputs yet: {root.resolve()} does not exist")
+        return 0
+    jobs: list[tuple[str, dict[str, Any], Path]] = []
+    for folder in root.iterdir():
+        if not folder.is_dir() or folder.name.startswith("_"):
+            continue
+        manifest = read_manifest(folder)
+        if manifest is not None:
+            jobs.append((str(manifest.get("written_at", "")), manifest, folder))
+    jobs.sort(key=lambda item: item[0], reverse=True)
+    for written, manifest, folder in jobs:
+        state = manifest.get("state", "?")
+        _write(out, f"{written}  {state:<9}  {manifest.get('source_file', '?')}")
+        formats = ", ".join(manifest.get("formats", []))
+        _write(out, f"    {folder.name}  ({formats})")
+    if not jobs:
+        _write(out, f"no job folders in {root.resolve()}")
+    loose = [p.name for p in root.iterdir() if p.is_file()]
+    if loose:
+        _write(out, f"{len(loose)} loose file(s) at the top level (older runs; see _legacy/)")
+    return 0
 
 
 def _search(args: argparse.Namespace, out: Out, _: Confirm) -> int:
@@ -340,6 +395,8 @@ def _add_search(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     se.add_argument("--json", action="store_true", help="print the hits as JSON")
     sub.add_parser("index", help="index a job's latest version for search").add_argument("job")
     sub.add_parser("chunks", help="list a job's indexed chunks").add_argument("job")
+    o = sub.add_parser("outputs", help="list the job folders in the output folder")
+    o.add_argument("--dir", default="out", help="the output folder (default: out)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -374,6 +431,7 @@ HANDLERS: dict[str, Handler] = {
     "search": _search,
     "index": _action("index", "{job} indexed for search"),
     "chunks": _chunks,
+    "outputs": _outputs,
 }
 
 
