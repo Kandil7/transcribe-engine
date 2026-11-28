@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 import boto3
+from botocore.config import Config
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -140,6 +141,11 @@ def build_publisher(
     )
 
 
+# Chunk reads run up to TE_ASR_CONCURRENCY at once (32 by default). botocore keeps 10 connections
+# by default, so the extra reads were discarded and reconnected on every chunk.
+S3_POOL_CONNECTIONS = 64
+
+
 def build_storage(settings: Settings) -> ObjectStorage:
     client = boto3.client(
         "s3",
@@ -147,6 +153,7 @@ def build_storage(settings: Settings) -> ObjectStorage:
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
         region_name=settings.s3_region,
+        config=Config(max_pool_connections=S3_POOL_CONNECTIONS),
     )
     return S3ObjectStorage(client, settings.s3_bucket)
 
