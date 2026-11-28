@@ -1115,3 +1115,9 @@ Branch: feat/S20-pipeline-metrics   Merged: PR #86
 - Verification: make check 388 passed; the integration suite passed in CI.
 - Not done: suspect-segment metric; OpenTelemetry exporter; promtool run locally (R-006, CI job only).
 
+## S15 — milestone demo attempt (v0.3.0-local), 2026-11-28
+- Postgres and MinIO started with `make up`; migrations applied to head (0012); the local tenant and key were created with `make seed` (the key is not read back).
+- `make dev` started the API, which answered. The GPU worker failed to load Whisper large-v3-turbo on the CPU with OpenBLAS out-of-memory errors at about 5.7 GB free; the stack then exited. Local memory is held by a llama-server (about 4 GB) and the WSL VM (about 3.5 GB).
+- Not run: `make demo` on a real clip. `v0.3.0-local` is not tagged. Blocked on R-017.
+- Two containers from the earlier clean-clone test were stopped (not removed) to free the project's ports.
+
