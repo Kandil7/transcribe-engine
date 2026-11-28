@@ -22,6 +22,10 @@ dependencies = [
     "cryptography>=50.0.2",
 ]
 
+[project.scripts]
+# The `te` command line (src/transcribe_engine/cli): run the project locally.
+te = "transcribe_engine.cli.main:run"
+
 [project.optional-dependencies]
 # Heavy ML stack lives only in the GPU / CPU worker images (slices S11+).
 ml = [
