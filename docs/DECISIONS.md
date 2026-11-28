@@ -1492,3 +1492,21 @@ five crashes in a row it stops the stack.
 Rationale: a database that comes back should not need a manual restart, and a process that keeps crashing should still stop
 loudly. Logging only the type keeps host names and messages out of the log (CLAUDE.md: never log what the data contains).
 Reversibility: easy. Confidence: medium.
+
+
+## D-098 — Folder runs: one job at a time, skip by file name, go on after a failure
+Date: 2026-11-28 · Slice: repo · Status: decided · Review: none
+Context: a folder of recordings means one command per file. Three choices matter: run jobs in parallel or one at a time, decide
+"already done" by file name or by content, and stop or go on after a failed file. Links (YouTube, playlists) need a downloader.
+Decision: `te transcribe-dir` runs the jobs one at a time, in name order. A file is skipped when a completed job folder in the
+output folder has the same file name; `--force` transcribes it again. A failed file is reported and the run goes on;
+`--stop-on-error` ends the run at the first failure. A connection error ends the run at once, because every later file would
+fail the same way. The accepted media types are the server's (MEDIA_SUFFIXES). No new dependency. The planning (which files,
+which are done, the summary) lives in cli/batch.py with no HTTP; main.py does the uploads and the printing.
+Rationale: one job at a time keeps the memory of this machine bounded (D-078, the commit limit) and the queue order simple. A
+name-based skip needs no hashing of large files; a renamed copy is transcribed again, which wastes a run but never loses a
+transcript. Going on after a failure is right for a folder of hundreds of files.
+Not decided: links. A YouTube or playlist command needs yt-dlp, which is a new dependency and is recorded when it is added,
+and downloads can break YouTube's terms unless the owner allows them. It will be a separate command that writes a folder and
+then calls transcribe-dir.
+Reversibility: easy. Confidence: high.
