@@ -1,0 +1,398 @@
+"""`te`: the command line for running this project locally.
+
+    te doctor                       check the setup and say what to fix
+    te up | te down                 start or stop Postgres and MinIO (Docker)
+    te migrate | te seed            apply migrations; create the local tenant and key (once)
+    te dev                          run the API and the cpu and gpu workers (Ctrl-C stops)
+    te transcribe FILE              upload, wait, and save the formats you ask for
+    te status|wait|cancel|delete JOB
+    te result JOB [--format json]   json, canonical, txt, md or csv
+    te subtitles JOB                srt or vtt, with a profile and numerals
+    te chapters JOB                 chapters by rule: json or youtube lines
+    te search QUERY                 search the indexed transcripts
+    te index JOB | te chunks JOB    index a job for search; list its indexed chunks
+
+The API key is read from TE_API_KEY (the key `te seed` prints once). The API is TE_API_URL, default
+http://127.0.0.1:8000. Exit code 0 on success, 1 on any failure, with one line on stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, TextIO
+
+from transcribe_engine.cli.api import ApiClient, CliError
+from transcribe_engine.cli.doctor import CheckResult, run_checks
+
+__all__ = ["main", "run"]
+
+DEFAULT_API_URL = "http://127.0.0.1:8000"
+DEFAULT_FORMATS = "json,srt,vtt"
+RESULT_FORMATS = frozenset({"json", "canonical", "txt", "md", "csv"})
+SUBTITLE_FORMATS = frozenset({"srt", "vtt"})
+PROFILES = ("broadcast", "youtube", "social_vertical")
+NUMERALS = ("western", "arabic_indic")
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+Out = TextIO
+Confirm = Callable[[str], str]
+Handler = Callable[[argparse.Namespace, Out, Confirm], int]
+
+
+def _api_key() -> str:
+    key = os.environ.get("TE_API_KEY", "").strip()
+    if not key:
+        raise CliError("TE_API_KEY is not set. Run `te seed` once and export the key it prints.")
+    return key
+
+
+def _client(args: argparse.Namespace) -> ApiClient:
+    return ApiClient(args.api_url, _api_key())
+
+
+def _write(out: Out, text: str) -> None:
+    out.write(text if text.endswith("\n") else text + "\n")
+
+
+def _save(data: bytes, path: Path, out: Out) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    _write(out, f"saved {path}")
+
+
+def _emit(data: bytes, output: str | None, out: Out) -> None:
+    if output:
+        _save(data, Path(output), out)
+    else:
+        _write(out, data.decode("utf-8", errors="replace"))
+
+
+def _clock(seconds: float) -> str:
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+# --- local stack ---------------------------------------------------------------------------------
+
+
+def _repo_command(argv: list[str], out: Out) -> int:
+    """Run a fixed command from the repository root (compose, migrations and scripts live there)."""
+    if not (REPO_ROOT / "pyproject.toml").is_file():
+        raise CliError(f"this command runs from a repository checkout; not found at {REPO_ROOT}")
+    out.flush()
+    # The argument lists are built in this module from fixed strings, never from user text.
+    return subprocess.call(argv, cwd=REPO_ROOT)  # noqa: S603
+
+
+LOCAL_COMMANDS: dict[str, list[str]] = {
+    "up": ["docker", "compose", "up", "-d", "--wait"],
+    "down": ["docker", "compose", "down"],
+    "migrate": [sys.executable, "-m", "alembic", "upgrade", "head"],
+    "seed": [sys.executable, "scripts/seed.py"],
+    "dev": [sys.executable, "scripts/dev.py"],
+}
+
+
+def _local(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    return _repo_command(LOCAL_COMMANDS[args.command], out)
+
+
+def _doctor(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    api_key = os.environ.get("TE_API_KEY", "").strip() or None
+    results: list[CheckResult] = run_checks(api_url=args.api_url, api_key=api_key)
+    width = max(len(r.name) for r in results)
+    for result in results:
+        _write(out, f"{result.status:<4} {result.name:<{width}}  {result.detail}")
+    return 1 if any(r.status == "FAIL" for r in results) else 0
+
+
+# --- transcribe a file ---------------------------------------------------------------------------
+
+
+def _transcribe(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+    unknown = [f for f in formats if f not in RESULT_FORMATS | SUBTITLE_FORMATS]
+    if unknown:
+        raise CliError(f"unknown format(s): {', '.join(unknown)}")
+    path = Path(args.file)
+    with _client(args) as client:
+        upload_id = client.upload(path)
+        _write(out, f"uploaded {path.name}")
+        job_id = client.create_job(
+            upload_id,
+            language=args.language,
+            engine=args.engine,
+            diarization=args.diarization,
+            speakers=args.speakers,
+        )
+        _write(out, f"job {job_id} created")
+        if args.no_wait:
+            _write(out, job_id)
+            return 0
+        job = client.wait(job_id, on_state=_progress_printer(out), timeout_s=args.timeout)
+        if job["state"] != "COMPLETED":
+            warnings = ", ".join(job.get("warnings") or []) or "none"
+            raise CliError(
+                f"job {job_id} ended {job['state']} (error {job.get('error_code') or '-'}; "
+                f"warnings {warnings})"
+            )
+        for warning in job.get("warnings") or []:
+            _write(out, f"warning: {warning}")
+        _save_formats(client, job_id, formats, args, out)
+    return 0
+
+
+def _progress_printer(out: Out) -> Callable[[dict[str, Any]], None]:
+    last: list[Any] = []
+
+    def report(job: dict[str, Any]) -> None:
+        key = [job["state"], job.get("progress")]
+        if key != last:
+            last[:] = key
+            _write(out, f"state {job['state']} progress {job.get('progress', 0)}")
+
+    return report
+
+
+def _save_formats(
+    client: ApiClient, job_id: str, formats: list[str], args: argparse.Namespace, out: Out
+) -> None:
+    out_dir = Path(args.out)
+    for fmt in formats:
+        target = out_dir / f"{job_id}.{fmt}"
+        if fmt in SUBTITLE_FORMATS:
+            params = {"format": fmt, "profile": args.profile, "numerals": args.numerals}
+            data = client.get_bytes(f"/v1/transcriptions/{job_id}/subtitles", params)
+        else:
+            data = client.get_bytes(f"/v1/transcriptions/{job_id}/result", {"format": fmt})
+        _save(data, target, out)
+    if args.chapters:
+        data = client.get_bytes(f"/v1/transcriptions/{job_id}/chapters", {"format": "json"})
+        _save(data, out_dir / f"{job_id}.chapters.json", out)
+
+
+# --- jobs ----------------------------------------------------------------------------------------
+
+
+def _status(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    with _client(args) as client:
+        job = client.job(args.job)
+    _write(out, json.dumps(job, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _wait(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    with _client(args) as client:
+        job = client.wait(args.job, timeout_s=args.timeout)
+    _write(out, str(job["state"]))
+    return 0 if job["state"] == "COMPLETED" else 1
+
+
+def _action(name: str, success: str) -> Handler:
+    """A command that only calls one job route (cancel, index) and reports the result."""
+
+    def run_action(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+        with _client(args) as client:
+            getattr(client, name)(args.job)
+        _write(out, success.format(job=args.job))
+        return 0
+
+    return run_action
+
+
+def _delete(args: argparse.Namespace, out: Out, confirm: Confirm) -> int:
+    if not args.yes and confirm(f"Delete all data of job {args.job}? Type yes: ").strip() != "yes":
+        _write(out, "not deleted")
+        return 1
+    with _client(args) as client:
+        client.delete(args.job)
+    _write(out, f"deletion of job {args.job} requested")
+    return 0
+
+
+# --- read results --------------------------------------------------------------------------------
+
+
+def _result(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    if args.format not in RESULT_FORMATS:
+        raise CliError(f"--format must be one of {', '.join(sorted(RESULT_FORMATS))}")
+    with _client(args) as client:
+        data = client.get_bytes(f"/v1/transcriptions/{args.job}/result", {"format": args.format})
+    _emit(data, args.output, out)
+    return 0
+
+
+def _subtitles(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    if args.format not in SUBTITLE_FORMATS:
+        raise CliError("--format must be srt or vtt")
+    if args.profile not in PROFILES:
+        raise CliError(f"--profile must be one of {', '.join(PROFILES)}")
+    params = {"format": args.format, "profile": args.profile, "numerals": args.numerals}
+    with _client(args) as client:
+        data = client.get_bytes(f"/v1/transcriptions/{args.job}/subtitles", params)
+    _emit(data, args.output, out)
+    return 0
+
+
+def _chapters(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    if args.format not in ("json", "youtube"):
+        raise CliError("--format must be json or youtube")
+    with _client(args) as client:
+        data = client.get_bytes(f"/v1/transcriptions/{args.job}/chapters", {"format": args.format})
+    _emit(data, args.output, out)
+    return 0
+
+
+# --- search --------------------------------------------------------------------------------------
+
+
+def _search(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    with _client(args) as client:
+        hits = client.search(args.query, limit=args.limit)
+    if args.json:
+        _write(out, json.dumps(hits, ensure_ascii=False, indent=2))
+        return 0
+    if not hits:
+        _write(out, "no hits")
+        return 0
+    for hit in hits:
+        _write(out, f"{hit['job_id']}  {_clock(int(hit['start_ms']) // 1000)}  {hit['body']}")
+        _write(out, f"    {hit['deeplink']}")
+    return 0
+
+
+def _chunks(args: argparse.Namespace, out: Out, _: Confirm) -> int:
+    with _client(args) as client:
+        body = json.loads(client.get_bytes(f"/v1/transcriptions/{args.job}/rag-chunks"))
+    for chunk in body["chunks"]:
+        _write(out, f"{_clock(int(chunk['start_ms']) // 1000)}  {chunk['body']}")
+    _write(out, f"{len(body['chunks'])} chunks")
+    return 0
+
+
+# --- parser --------------------------------------------------------------------------------------
+
+
+def _add_local(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    sub.add_parser("up", help="start Postgres and MinIO (Docker)")
+    sub.add_parser("down", help="stop Postgres and MinIO")
+    sub.add_parser("migrate", help="apply database migrations")
+    sub.add_parser("seed", help="create the local tenant and API key (prints the key once)")
+    sub.add_parser("dev", help="run the API and the cpu and gpu workers (Ctrl-C stops)")
+    sub.add_parser("doctor", help="check the local setup and say what to fix")
+
+
+def _add_transcribe(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    t = sub.add_parser("transcribe", help="upload a file, wait for it, and save the formats")
+    t.add_argument("file", help="an audio or video file")
+    t.add_argument("--language", default="ar", help="language code (default: ar)")
+    t.add_argument("--engine", help="ASR engine, if you want to pin one")
+    t.add_argument("--diarization", action="store_true", help="label speakers")
+    t.add_argument("--speakers", type=int, help="number of speakers, 1 to 10")
+    t.add_argument("--formats", default=DEFAULT_FORMATS, help="json,canonical,txt,md,csv,srt,vtt")
+    t.add_argument("--profile", default="broadcast", choices=PROFILES, help="subtitle profile")
+    t.add_argument("--numerals", default="western", choices=NUMERALS)
+    t.add_argument("--chapters", action="store_true", help="also save the chapters as JSON")
+    t.add_argument("--out", default="out", help="output folder (default: out)")
+    t.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
+    t.add_argument("--no-wait", action="store_true", help="print the job id and return")
+
+
+def _add_jobs(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    sub.add_parser("status", help="print a job as JSON").add_argument("job")
+    w = sub.add_parser("wait", help="wait until a job is terminal")
+    w.add_argument("job")
+    w.add_argument("--timeout", type=float, default=3600.0)
+    sub.add_parser("cancel", help="cancel a queued or running job").add_argument("job")
+    d = sub.add_parser("delete", help="request deletion of a job's data")
+    d.add_argument("job")
+    d.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+
+
+def _add_reads(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    r = sub.add_parser("result", help="print or save a transcript")
+    r.add_argument("job")
+    r.add_argument("--format", default="json", help="json, canonical, txt, md or csv")
+    r.add_argument("-o", "--output", help="write to this file instead of stdout")
+    sb = sub.add_parser("subtitles", help="print or save subtitles")
+    sb.add_argument("job")
+    sb.add_argument("--format", default="srt", help="srt or vtt")
+    sb.add_argument("--profile", default="broadcast", choices=PROFILES)
+    sb.add_argument("--numerals", default="western", choices=NUMERALS)
+    sb.add_argument("-o", "--output")
+    ch = sub.add_parser("chapters", help="print or save the chapters")
+    ch.add_argument("job")
+    ch.add_argument("--format", default="json", help="json or youtube")
+    ch.add_argument("-o", "--output")
+
+
+def _add_search(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    se = sub.add_parser("search", help="search the indexed transcripts")
+    se.add_argument("query")
+    se.add_argument("--limit", type=int, default=10, help="at most 50 (default: 10)")
+    se.add_argument("--json", action="store_true", help="print the hits as JSON")
+    sub.add_parser("index", help="index a job's latest version for search").add_argument("job")
+    sub.add_parser("chunks", help="list a job's indexed chunks").add_argument("job")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="te", description="Run the Transcribe Engine locally: transcribe, read and search."
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get("TE_API_URL", DEFAULT_API_URL),
+        help="the API base URL (default: TE_API_URL or %(default)s)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    _add_local(sub)
+    _add_transcribe(sub)
+    _add_jobs(sub)
+    _add_reads(sub)
+    _add_search(sub)
+    return parser
+
+
+HANDLERS: dict[str, Handler] = {
+    **dict.fromkeys(LOCAL_COMMANDS, _local),
+    "doctor": _doctor,
+    "transcribe": _transcribe,
+    "status": _status,
+    "wait": _wait,
+    "cancel": _action("cancel", "cancel requested for {job}"),
+    "delete": _delete,
+    "result": _result,
+    "subtitles": _subtitles,
+    "chapters": _chapters,
+    "search": _search,
+    "index": _action("index", "{job} indexed for search"),
+    "chunks": _chunks,
+}
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    out: Out | None = None,
+    confirm: Confirm = input,
+) -> int:
+    stream = out if out is not None else sys.stdout
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    try:
+        return HANDLERS[args.command](args, stream, confirm)
+    except CliError as error:
+        sys.stderr.write(f"te: {error}\n")
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("te: stopped\n")
+        return 130
+
+
+def run() -> None:
+    """The `te` console script."""
+    raise SystemExit(main())
