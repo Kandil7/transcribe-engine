@@ -64,7 +64,7 @@ class SearchIndex(Protocol):
         self,
         tenant_id: str,
         model: str,
-        text: str,
+        query: str,
         vector: Sequence[float],
         limit: int,
     ) -> tuple[SearchHit, ...]: ...
