@@ -182,6 +182,7 @@ uv run te up && uv run te migrate        # Docker services, then the schema (onc
 uv run te seed                           # prints the key once; export it as TE_API_KEY
 uv run te dev                            # in a second terminal: the API and the workers
 uv run te transcribe clip.mp3 --formats json,srt,vtt --chapters --out out
+uv run te transcribe-dir recordings/ --recursive --formats json,srt --chapters   # every media file, one at a time
 uv run te search "كرة" --limit 5
 uv run te subtitles <job id> --format vtt --profile youtube --numerals arabic_indic -o out/job.vtt
 ```
@@ -205,6 +206,11 @@ source file name, the state, and a SHA-256 checksum for each file. `out/INDEX.md
 `uv run te outputs` lists the job folders; `uv run te outputs --verify` checks each file against its checksum and
 exits 1 when a file is missing or changed; `uv run te outputs --index` rewrites `INDEX.md`. Older loose files are in
 `out/_legacy/`. `python -m transcribe_engine.cli` runs the same command.
+
+**Folders.** `te transcribe-dir <folder>` transcribes every audio or video file in the folder, in name order, one
+job at a time. It takes `--recursive` for subfolders. A file that already has a completed job in the output folder
+is skipped, unless you pass `--force`. A failed file is reported and the run goes on; `--stop-on-error` ends the run
+at the first failure. The run exits 1 if any file failed.
 
 ## Using the API
 
