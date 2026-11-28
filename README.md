@@ -27,7 +27,7 @@ account is needed.
 |---|---|
 | [Features](#features) · [Status](#status) | What works today and what does not |
 | [Architecture](#architecture) · [Requirements](#requirements) | How it fits together and what you need |
-| [Quick start](#quick-start-local) · [Using the API](#using-the-api) | Running it and calling it |
+| [Quick start](#quick-start-local) · [Command line](#command-line-te) · [Using the API](#using-the-api) | Running it, the `te` commands, and calling the API |
 | [Output formats](#output-formats-and-subtitle-profiles) · [Configuration](#configuration) | What comes back, and every switch |
 | [ASR engines](#asr-engines-and-models) · [Make targets](#make-targets) · [Testing](#testing-and-quality-gates) | Models, commands and the quality gate |
 | [Repository](#repository-layout) · [Models and licences](#models-licences-and-access) | Where things live and what is licensed |
@@ -139,8 +139,8 @@ In a second terminal, with the key from `make seed` in `TE_API_KEY`:
 make demo FILE=path/to/arabic-audio.mp3
 ```
 
-This uploads the file, waits for the job, and writes `out/<job id>.json`. Use the API directly for
-subtitles (see [Using the API](#using-the-api)).
+This uploads the file, waits for the job, and writes `out/<job id>.json`. The same thing, with subtitles
+and chapters too, is `uv run te transcribe FILE` (see [Command line](#command-line-te)).
 
 > [!NOTE]
 > **Windows:** use Git Bash or PowerShell with `make` available. `make seed` keeps the key in `.env.local`,
@@ -170,6 +170,34 @@ make gpu-check    # prints the GPU name and runs a small half-precision product 
 
 Run `make gpu-torch` again after any `uv sync`, because sync restores the lock file's CPU build. The
 Whisper adapter uses CUDA automatically when torch sees a GPU (`TE_ASR_DEVICE` overrides this).
+
+## Command line (`te`)
+
+`make setup` installs a `te` command in the project's environment. Run it with `uv run te …`, or activate
+the environment first. It calls the local API and nothing else.
+
+```bash
+uv run te doctor                         # what is missing, and the next step for each item
+uv run te up && uv run te migrate        # Docker services, then the schema (once)
+uv run te seed                           # prints the key once; export it as TE_API_KEY
+uv run te dev                            # in a second terminal: the API and the workers
+uv run te transcribe clip.mp3 --formats json,srt,vtt --chapters --out out
+uv run te search "كرة" --limit 5
+uv run te subtitles <job id> --format vtt --profile youtube --numerals arabic_indic -o out/job.vtt
+```
+
+| Command | What it does |
+|---|---|
+| `doctor` | Checks Python, uv, FFmpeg, Docker, Postgres, MinIO, the API, the key and the model caches. Exit 1 only on a failure. |
+| `up`, `down`, `migrate`, `seed`, `dev` | The local stack, as in `make`. |
+| `transcribe FILE` | Uploads, waits (with progress), and saves the formats you ask for. Options: `--formats`, `--profile`, `--numerals`, `--chapters`, `--out`, `--language`, `--engine`, `--diarization`, `--speakers`, `--no-wait`. |
+| `status`, `wait`, `cancel`, `delete` | Job state, waiting, cancelling, and deletion (asks first unless `--yes`). |
+| `result`, `subtitles`, `chapters` | The transcript (`json`, `canonical`, `txt`, `md`, `csv`), subtitles (`srt`, `vtt`), and chapters (`json`, `youtube`). Print to stdout, or save with `-o`. |
+| `search`, `index`, `chunks` | Search the indexed transcripts (the search switch must be on), index a job, and list its chunks. |
+
+The key comes from `TE_API_KEY`. The API address comes from `TE_API_URL` (default `http://127.0.0.1:8000`).
+A failure prints one line on stderr, with the API's error code, and exits 1. `python -m transcribe_engine.cli`
+runs the same command.
 
 ## Using the API
 
