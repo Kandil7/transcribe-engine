@@ -196,7 +196,13 @@ uv run te subtitles <job id> --format vtt --profile youtube --numerals arabic_in
 | `search`, `index`, `chunks` | Search the indexed transcripts (the search switch must be on), index a job, and list its chunks. |
 
 The key comes from `TE_API_KEY`. The API address comes from `TE_API_URL` (default `http://127.0.0.1:8000`).
-A failure prints one line on stderr, with the API's error code, and exits 1. `python -m transcribe_engine.cli`
+A failure prints one line on stderr, with the API's error code, and exits 1.
+
+**Where the output goes.** `te transcribe` writes one folder per job, named after the clip and the first eight
+characters of the job id, for example `out/chapter8_001--01234567/`. Inside are `transcript.json`, `transcript.txt`,
+`subtitles.srt`, `subtitles.vtt` (and `chapters.json` with `--chapters`), plus `manifest.json` with the job id, the
+source file name and the state. `uv run te outputs` lists the job folders, newest first. Older loose files are in
+`out/_legacy/`. `python -m transcribe_engine.cli`
 runs the same command.
 
 ## Using the API
