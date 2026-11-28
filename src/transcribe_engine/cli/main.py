@@ -32,6 +32,7 @@ import httpx
 from transcribe_engine.cli.api import ApiClient, CliError
 from transcribe_engine.cli.batch import BatchResult, completed_names, media_files
 from transcribe_engine.cli.doctor import CheckResult, run_checks
+from transcribe_engine.cli.fetch import fetch_audio
 from transcribe_engine.cli.outputs import (
     CHAPTERS_FILE,
     INDEX_FILE,
@@ -207,6 +208,22 @@ def _transcribe_dir(args: argparse.Namespace, out: Out, _: Confirm) -> int:
     for line in result.failures:
         _write(out, f"  failed: {line}")
     return result.exit_code
+
+
+def _fetch(args: argparse.Namespace, out: Out, confirm: Confirm) -> int:
+    """Download a link's audio into a folder; with --transcribe, then transcribe that folder."""
+    if args.transcribe:
+        _check_formats(args.formats)
+    folder = Path(args.to)
+    fetch_audio(args.url, folder, playlist=not args.single)
+    _write(out, f"audio saved in {folder.resolve()}")
+    if not args.transcribe:
+        _write(out, f"next: te transcribe-dir {folder}")
+        return 0
+    batch_args = argparse.Namespace(
+        **vars(args), folder=str(folder), recursive=False, force=False, stop_on_error=False
+    )
+    return _transcribe_dir(batch_args, out, confirm)
 
 
 def _parse_formats(text: str) -> list[str]:
@@ -460,6 +477,15 @@ def _add_transcribe_dir(sub: argparse._SubParsersAction[argparse.ArgumentParser]
     _add_job_options(b)
 
 
+def _add_fetch(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    f = sub.add_parser("fetch", help="download the audio of a link or playlist with yt-dlp")
+    f.add_argument("url", help="a video or playlist link")
+    f.add_argument("--to", default="downloads", help="folder for the audio (default: downloads)")
+    f.add_argument("--single", action="store_true", help="only the video, not its playlist")
+    f.add_argument("--transcribe", action="store_true", help="transcribe the files afterwards")
+    _add_job_options(f)
+
+
 def _add_jobs(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     sub.add_parser("status", help="print a job as JSON").add_argument("job")
     w = sub.add_parser("wait", help="wait until a job is terminal")
@@ -514,6 +540,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_local(sub)
     _add_transcribe(sub)
     _add_transcribe_dir(sub)
+    _add_fetch(sub)
     _add_jobs(sub)
     _add_reads(sub)
     _add_search(sub)
@@ -525,6 +552,7 @@ HANDLERS: dict[str, Handler] = {
     "doctor": _doctor,
     "transcribe": _transcribe,
     "transcribe-dir": _transcribe_dir,
+    "fetch": _fetch,
     "status": _status,
     "wait": _wait,
     "cancel": _action("cancel", "cancel requested for {job}"),
