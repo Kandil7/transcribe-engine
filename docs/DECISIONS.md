@@ -1465,3 +1465,30 @@ database. Reusing the CLI keeps one code path for writing outputs.
 Not done: the old out/<job>.json files are left in place (nothing deleted); a stored copy of the result in the database is
 not part of this change.
 Reversibility: easy. Confidence: high.
+
+
+## D-096 — One model call at a time in the Whisper adapter
+Date: 2026-11-28 · Slice: repo · Status: decided · Review: none
+Context: the 81-minute clip failed on the local GPU with CUDA out-of-memory messages. Chunk tasks called the model from up to
+TE_ASR_CONCURRENCY threads at once (32 by default), and the adapter had no limit of its own. Each generate call holds its own
+decoder state, so concurrent calls add up.
+Decision: the adapter runs the model call under an asyncio lock, one at a time. Chunks still read their audio in parallel.
+TE_ASR_CONCURRENCY keeps its meaning for the other stages.
+Rationale: one GPU runs one generate call at a time efficiently; running several only adds memory pressure. A test checks that
+six chunks at once never run two model calls together.
+Not done: batching several chunks into one generate call. That is the next speed step, once the memory budget on this GPU is
+measured.
+Reversibility: easy. Confidence: medium (the GPU memory budget is not measured yet).
+
+## D-097 — Workers and the dev stack survive a database outage and a crashed process
+Date: 2026-11-28 · Slice: repo · Status: decided · Review: none
+Context: a database outage raised an error that the worker loop did not catch, so the worker process exited. `make dev` then
+stopped every other process, so one crash ended the whole stack.
+Decision: the worker loops and the publisher and sweeper loops wait with a backoff (capped at 30 s) on a database outage: the
+driver's OSError, SQLAlchemy OperationalError or InterfaceError, and TransientError once the repository has translated them.
+They log the error type only. Any other error still stops the process, so a bug is not hidden. `make dev` restarts a process
+that exits, up to five times in a row, with a five-second wait; a process that ran for ten minutes gets its count back. After
+five crashes in a row it stops the stack.
+Rationale: a database that comes back should not need a manual restart, and a process that keeps crashing should still stop
+loudly. Logging only the type keeps host names and messages out of the log (CLAUDE.md: never log what the data contains).
+Reversibility: easy. Confidence: medium.
