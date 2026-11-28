@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from transcribe_engine import worker
+from transcribe_engine.domain.errors import TransientError
 
 
 class _Reconciler:
@@ -29,8 +30,15 @@ class _Reconciler:
 
 
 class _EmptyQueue:
+    """Claims nothing; with `fail_first`, the first claim raises the translated outage error."""
+
+    def __init__(self, fail_first: bool = False) -> None:
+        self._fail_first = fail_first
+
     async def claim(self, *args: Any) -> None:
-        return None
+        if self._fail_first:
+            self._fail_first = False
+            raise TransientError("database connection failed")
 
 
 async def _handler(job: Any) -> None:  # never reached: the queue has no jobs
@@ -55,6 +63,18 @@ async def test_a_database_outage_does_not_stop_the_worker(caplog: pytest.LogCapt
     assert len(warnings) == 2
     assert all("OSError" in w or "ConnectionRefusedError" in w for w in warnings)
     assert "database is down" not in caplog.text  # the message is not logged, only the type
+
+
+async def test_a_database_error_while_claiming_is_waited_out() -> None:
+    """A claim that fails on a database blip (TransientError after translation) is not fatal.
+
+    Positive control: the loop went on after the failed claim and reached the reconciler again.
+    """
+    reconciler = _Reconciler([None, None, RuntimeError("bug")])
+    settings = SimpleNamespace(poll_seconds=0.001, lease_seconds=120, heartbeat_seconds=30.0)
+    with pytest.raises(RuntimeError, match="bug"):
+        await worker.serve(_EmptyQueue(fail_first=True), _handler, reconciler, settings, "gpu")  # type: ignore[arg-type]
+    assert reconciler.calls == 3
 
 
 async def test_an_ordinary_error_still_stops_the_publisher() -> None:

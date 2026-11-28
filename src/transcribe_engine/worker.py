@@ -28,6 +28,7 @@ from transcribe_engine.application.use_cases.delete_job_data import run_requeste
 from transcribe_engine.application.use_cases.publish_outbox import OutboxPublisher
 from transcribe_engine.application.use_cases.retention_sweeper import RetentionSweeper
 from transcribe_engine.application.worker_loop import Handler, WorkerSettings, run_once
+from transcribe_engine.domain.errors import TransientError
 from transcribe_engine.infrastructure.clock import SystemClock
 from transcribe_engine.infrastructure.db.queue import SqlJobQueue
 from transcribe_engine.infrastructure.db.reconciler import SqlReconciler
@@ -42,9 +43,10 @@ __all__ = ["main", "serve"]
 ROLES = ("cpu", "gpu", "publisher", "sweeper")
 
 _log = logging.getLogger(__name__)
-# A database that is down or unreachable. Only these errors are waited out: any other error is a
-# bug, and it still stops the process so it is not hidden (D-097).
-OUTAGE_ERRORS = (OSError, OperationalError, InterfaceError)
+# A database that is down or unreachable: the raw driver errors, and TransientError once the
+# repository has translated them (uow.translate_db_error). Only these are waited out; any other
+# error is a bug, and it still stops the process so it is not hidden (D-097).
+OUTAGE_ERRORS = (OSError, OperationalError, InterfaceError, TransientError)
 MAX_BACKOFF_SECONDS = 30.0
 
 
