@@ -27,6 +27,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
+import httpx
+
 from transcribe_engine.cli.api import ApiClient, CliError
 from transcribe_engine.cli.doctor import CheckResult, run_checks
 
@@ -387,6 +389,11 @@ def main(
         return HANDLERS[args.command](args, stream, confirm)
     except CliError as error:
         sys.stderr.write(f"te: {error}\n")
+        return 1
+    except httpx.HTTPError as error:
+        sys.stderr.write(
+            f"te: the API did not answer ({type(error).__name__}); start it with `te dev`\n"
+        )
         return 1
     except KeyboardInterrupt:
         sys.stderr.write("te: stopped\n")
