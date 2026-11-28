@@ -8,6 +8,8 @@ produces words, so an adapter that always returns nothing or always fails cannot
 
 import asyncio
 import io
+import threading
+import time
 import wave
 from typing import Any
 
@@ -88,6 +90,44 @@ def test_chunk_is_transcribed_from_its_padded_window() -> None:
 
     assert calls == [(RATE * 2, "arabic")]  # core of one second plus half a second either side
     assert [(w.text, w.local_start, w.local_end) for w in words] == [("مرحبا", 8_000, 16_000)]
+
+
+def test_model_calls_run_one_at_a_time() -> None:
+    """Six chunks run at once, but the model runs one generate call at a time.
+
+    Concurrent generate calls each hold their own decoder memory, which ran the GPU out of memory
+    on the 81-minute clip (D-096). Positive control: every chunk still gets its words.
+    """
+    samples = np.zeros(RATE * 4, dtype=np.int16)
+    storage = FakeObjectStorage()
+    asyncio.run(storage.put("work/t/j/audio.wav", _wav(samples)))
+    guard = threading.Lock()
+    active = 0
+    peak = 0
+
+    def pipeline(inputs: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)  # long enough for the other chunks to reach the model if they can
+        with guard:
+            active -= 1
+        return {"chunks": [{"text": " مرحبا", "timestamp": (0.5, 1.0)}]}
+
+    adapter = WhisperLocalASR(storage, pipeline=pipeline, revision="r")
+    chunk = _chunk(start=RATE, end=2 * RATE, pad=RATE // 2)
+
+    async def run_all() -> list[tuple[Any, ...]]:
+        return list(
+            await asyncio.gather(
+                *(adapter.transcribe("work/t/j/audio.wav", chunk, language="ar") for _ in range(6))
+            )
+        )
+
+    results = asyncio.run(run_all())
+    assert peak == 1
+    assert all(len(words) == 1 for words in results)
 
 
 def test_out_of_memory_is_transient_and_other_failures_are_permanent() -> None:
