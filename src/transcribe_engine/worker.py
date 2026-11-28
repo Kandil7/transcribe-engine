@@ -9,12 +9,15 @@ adapters come from the composition root (main.py).
 """
 
 import asyncio
+import logging
 import os
 import sys
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
+
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from transcribe_engine import main as composition
 from transcribe_engine.application.ports.clock import Clock
@@ -38,6 +41,26 @@ __all__ = ["main", "serve"]
 
 ROLES = ("cpu", "gpu", "publisher", "sweeper")
 
+_log = logging.getLogger(__name__)
+# A database that is down or unreachable. Only these errors are waited out: any other error is a
+# bug, and it still stops the process so it is not hidden (D-097).
+OUTAGE_ERRORS = (OSError, OperationalError, InterfaceError)
+MAX_BACKOFF_SECONDS = 30.0
+
+
+async def _survive_outage(role: str, error: Exception, failures: int, poll_seconds: float) -> None:
+    """Log the outage by its error type only (the message can name the host), then wait longer
+    each time, up to a cap, before the loop tries again."""
+    delay = min(poll_seconds * 2**failures, MAX_BACKOFF_SECONDS)
+    _log.warning(
+        "%s: %s during a database outage; retry %d in %.1f s",
+        role,
+        type(error).__name__,
+        failures,
+        delay,
+    )
+    await asyncio.sleep(delay)
+
 
 async def serve(
     queue: JobQueue,
@@ -54,17 +77,31 @@ async def serve(
         lease_for=timedelta(seconds=settings.lease_seconds),
         heartbeat_every=settings.heartbeat_seconds,
     )
+    failures = 0
     while True:
-        await reconciler.run_once()
-        worked = await run_once(queue, handler, worker)
+        try:
+            await reconciler.run_once()
+            worked = await run_once(queue, handler, worker)
+        except OUTAGE_ERRORS as error:
+            failures += 1
+            await _survive_outage(queue_name, error, failures, settings.poll_seconds)
+            continue
+        failures = 0
         if not worked:
             await asyncio.sleep(settings.poll_seconds)
 
 
 async def serve_publisher(publisher: OutboxPublisher, settings: Settings) -> None:
     """Deliver due webhook events forever (S20). Sleeps when nothing is due."""
+    failures = 0
     while True:
-        delivered = await publisher.run_once()
+        try:
+            delivered = await publisher.run_once()
+        except OUTAGE_ERRORS as error:
+            failures += 1
+            await _survive_outage("publisher", error, failures, settings.poll_seconds)
+            continue
+        failures = 0
         if delivered == 0:
             await asyncio.sleep(settings.poll_seconds)
 
@@ -88,12 +125,19 @@ async def serve_sweeper(
     """Process requested deletions on every poll; sweep expired audio at most once a day (S21)."""
     sweeper = RetentionSweeper(make_uow, storage)
     last_sweep: datetime | None = None
+    failures = 0
     while True:
-        await run_requested_deletions(make_uow, storage, clock)
-        now = clock.now()
-        if last_sweep is None or now - last_sweep >= timedelta(days=1):
-            await sweeper.run_once(now)
-            last_sweep = now
+        try:
+            await run_requested_deletions(make_uow, storage, clock)
+            now = clock.now()
+            if last_sweep is None or now - last_sweep >= timedelta(days=1):
+                await sweeper.run_once(now)
+                last_sweep = now
+        except OUTAGE_ERRORS as error:
+            failures += 1
+            await _survive_outage("sweeper", error, failures, settings.poll_seconds)
+            continue
+        failures = 0
         await asyncio.sleep(settings.poll_seconds)
 
 
