@@ -1510,3 +1510,18 @@ Not decided: links. A YouTube or playlist command needs yt-dlp, which is a new d
 and downloads can break YouTube's terms unless the owner allows them. It will be a separate command that writes a folder and
 then calls transcribe-dir.
 Reversibility: easy. Confidence: high.
+
+
+## D-099 — Links: yt-dlp downloads the audio into a folder, then the folder is transcribed
+Date: 2026-11-28 · Slice: repo · Status: decided · Review: none
+Context: D-098 left links open because they need a downloader. The owner asked for yt-dlp to be added.
+Decision: `te fetch <link>` uses yt-dlp to download the audio of a video, or of each video in a playlist, into a folder,
+converted to MP3 with FFmpeg. `--single` takes only the video; `--transcribe` runs transcribe-dir on the folder afterwards.
+Dependency: yt-dlp (>=2026.11.23), declared in pyproject.toml. Its license is Unlicense (the package metadata states
+License-Expression: Unlicense). Its options are typed through the bundled stubs; mypy reads them through an override.
+Rights: the command does not check that the user may download a link. The README states that responsibility, and that
+some sites' terms forbid downloading. Tests replace yt-dlp with a fake downloader, so no test touches the network.
+Rationale: yt-dlp is the maintained downloader for the sites people use; audio-only keeps the files small; the folder is
+the same input transcribe-dir already handles, so the transcription path does not change.
+Reversibility: easy (remove the command and the dependency). Confidence: high for the code, medium for site support,
+which changes with the sites.
