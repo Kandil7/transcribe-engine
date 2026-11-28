@@ -99,3 +99,21 @@ async def test_a_failed_part_aborts_the_upload_and_is_transient() -> None:
         await storage.put("k", _stream([6 * MIB, 6 * MIB]))
     assert client.aborted is True
     assert client.completed is None
+
+
+async def test_a_failed_upload_closes_the_stream_so_the_file_is_released() -> None:
+    """The stream reads a file; closing it lets the cleanup delete that file on Windows."""
+    client = FakeS3(fail_part=1)
+    storage = S3ObjectStorage(client, bucket="b")  # type: ignore[arg-type]
+    closed: list[bool] = []
+
+    async def reading() -> AsyncIterator[bytes]:
+        try:
+            yield b"x" * (6 * MIB)
+            yield b"x" * (6 * MIB)
+        finally:
+            closed.append(True)
+
+    with pytest.raises(TransientError):
+        await storage.put("k", reading())
+    assert closed == [True]

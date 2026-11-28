@@ -86,7 +86,9 @@ class IngestJob:
             return _refuse(job, ErrorCode.INVALID_MEDIA)
         if head.size > self._limits.max_size_bytes:
             return _refuse(job, ErrorCode.TOO_LARGE)
-        with tempfile.TemporaryDirectory(dir=self._scratch_root) as scratch:
+        with tempfile.TemporaryDirectory(
+            dir=self._scratch_root, ignore_cleanup_errors=True
+        ) as scratch:
             source = Path(scratch) / "upload"
             wav = Path(scratch) / WAV_NAME
             try:
