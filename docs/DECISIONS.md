@@ -1453,3 +1453,18 @@ Reversibility: easy. Confidence: medium.
 - R-005 part b (viewer test): S15 reading-speed value stays provisional.
 - R-011 (Egyptian data protection review, region pinning): S21 region pinning stays open. Production not enabled.
 - R-013 (training-export privacy rules): S22 training export stays open. Not built.
+
+
+## D-095 — Output folder: checksums, a verify command, an index, and one demo path
+Date: 2026-11-28 · Slice: repo · Status: decided · Review: none
+Context: the output folder held one folder per job, but nothing showed whether a file was still the one that was written,
+and no single list showed all the jobs. The demo script wrote a separate flat out/<job>.json, so the layout had two forms.
+Decision: each job's manifest.json records the SHA-256 and size of every file it wrote.  checks each
+folder and exits 1 when a file is missing or changed; a manifest from before checksums is reported as a note, not a failure.
+ and every  rewrite out/INDEX.md, a table of all jobs, newest first, built only from the
+manifests. uv run python scripts/demo.py "" now calls  with every format and chapters, so it writes the same folder layout.
+Rationale: a checksum is the simplest proof that a transcript has not been edited since the run, and the index needs no
+database. Reusing the CLI keeps one code path for writing outputs.
+Not done: the old out/<job>.json files are left in place (nothing deleted); a stored copy of the result in the database is
+not part of this change.
+Reversibility: easy. Confidence: high.

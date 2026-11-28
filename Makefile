@@ -72,5 +72,5 @@ openapi: ## Regenerate docs/openapi.json from the code
 dev: ## Run the local stack: compose, migrations, API, cpu and gpu workers (Ctrl-C stops)
 	uv run python scripts/dev.py
 
-demo: ## Upload FILE, wait for the job, save out/<job>.json (needs make dev and TE_API_KEY)
+demo: ## Upload FILE, wait, save every format to out/<clip>--<job>/ (needs make dev and TE_API_KEY)
 	uv run python scripts/demo.py "$(FILE)"
