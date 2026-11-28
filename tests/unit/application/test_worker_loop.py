@@ -1,6 +1,7 @@
 """Worker loop behaviour (S06) on the fake queue: no sleeps, time moved only by the stub."""
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import timedelta
 
@@ -141,6 +142,34 @@ async def test_permanent_handler_error_fails_the_job() -> None:
     assert await run_once(queue, handler, SETTINGS, sleep=_no_sleep)  # type: ignore[arg-type]
     assert store.jobs["job-w"].state == JobState.FAILED
     assert store.jobs["job-w"].error_code == ErrorCode.INTERNAL
+
+
+async def test_a_failed_job_logs_the_job_id_and_the_reason() -> None:
+    """A failed job must leave the reason in the log; before this, the failure was silent."""
+    store = FakeStore()
+    _seed(store)
+    queue = FakeJobQueue(store, FakeClock())
+
+    async def handler(job: Job) -> object:
+        raise PermanentError("result reference change refused")
+
+    logger = logging.getLogger("transcribe_engine.application.worker_loop")
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    keep = _Keep()
+    logger.addHandler(keep)
+    try:
+        await run_once(queue, handler, SETTINGS, sleep=_no_sleep)  # type: ignore[arg-type]
+    finally:
+        logger.removeHandler(keep)
+    text = " ".join(r.getMessage() for r in records)
+    assert "job-w" in text  # the job id identifies the failed job
+    assert "PermanentError" in text  # the error type, not just the code
+    assert "result reference change refused" in text  # the reason itself
 
 
 async def test_lost_lease_cancels_the_handler_and_never_completes() -> None:
