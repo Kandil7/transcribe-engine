@@ -1570,7 +1570,7 @@ restores torch 2.14.1 (CUDA 12.6) from the uv cache, using the same index URL th
 features stay network-dependent: te fetch and webhooks.
 Rationale: an offline machine must fail clearly when a model is missing, not wait on a network call. A rebuild must not
 depend on the network, and the doctor makes the missing pieces visible before a run.
-Not done: a full transcription with the network physically disconnected has not been run. The offline sync was run on
-Windows (exit 0, CUDA visible afterwards); the WSL environment is rebuilt online and its offline sync is checked
-separately.
+Not done: a full transcription with the network physically disconnected has not been run. The offline sync is verified on
+Windows only (exit 0, CUDA visible afterwards). In WSL it fails: the cu126 torch build needs cuda-toolkit metadata that
+the uv cache does not hold, and an offline sync there removes the CUDA runtime. WSL is refreshed online only.
 Reversibility: easy. Confidence: high for the loaders and the doctor, medium for the rebuild (the cache must be complete).

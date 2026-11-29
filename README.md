@@ -217,8 +217,11 @@ Setup itself needs the network, once.
 
 **Then, with no network:**
 
-- `make offline-sync` rebuilds the environment from the local caches, and restores the CUDA torch build. It is the
-  offline form of `make setup-ml` followed by `make gpu-torch` (in WSL, the same two commands with `--offline`).
+- `make offline-sync` rebuilds the Windows environment from the local caches, and restores the CUDA torch build. It is
+  the offline form of `make setup-ml` followed by `make gpu-torch`. Verified on Windows.
+- **WSL is not rebuilt offline.** The CUDA 12.6 torch build needs `cuda-toolkit` metadata that the uv cache does not
+  hold, so the WSL environment is refreshed online only (`uv sync --frozen --all-groups --extra ml`, then the cu126
+  torch install). Do not run `uv sync --offline` inside WSL: it swaps torch for a build without the CUDA runtime.
 - `uv run te doctor` lists each dependency as OK or WARN. Offline, the expected result is OK for the tools, the
   models, and both images. Services show WARN until `te up` or `te dev` starts them.
 - Every model loader reads only from the local cache (`local_files_only`), so a missing model is a clear error and
