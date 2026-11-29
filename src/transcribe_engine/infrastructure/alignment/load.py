@@ -25,8 +25,10 @@ def load_wav2vec2_aligner(storage: ObjectStorage, model_id: str, revision: str) 
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - lazy: a network step (D-070)
 
     try:
-        root = Path(snapshot_download(model_id, revision=revision))
-    except Exception as exc:  # no network and no cache, or an unknown revision
+        # Local only: without this, huggingface_hub checks the network even when the model is
+        # cached, so an offline machine would fail or wait. The model must be in the local cache.
+        root = Path(snapshot_download(model_id, revision=revision, local_files_only=True))
+    except Exception as exc:  # not in the local cache, or an unknown revision
         raise PermanentError(f"aligner {model_id} at {revision} is not available") from exc
     vocab = _read_vocab(root / _VOCAB_FILE)
     session: Any = onnxruntime.InferenceSession(

@@ -4,6 +4,7 @@ Positive controls: a cached model directory is OK, a present API with a key is O
 controls: a missing cache is WARN, a closed port is WARN, an API error is FAIL.
 """
 
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -73,3 +74,15 @@ def test_run_checks_uses_the_given_list_only() -> None:
     fixed = [lambda: doctor.CheckResult("one", "OK", "fine")]
     results = doctor.run_checks(api_url="http://x", api_key=None, checks=fixed)
     assert [r.name for r in results] == ["one"]
+
+
+def test_an_image_on_the_machine_is_ok_and_a_missing_one_says_pull_once() -> None:
+    present = doctor.check_image(
+        "pgvector/pgvector:pg16", run=lambda *a, **k: subprocess.CompletedProcess(a, 0)
+    )
+    assert present.status == "OK"
+    missing = doctor.check_image(
+        "pgvector/pgvector:pg16", run=lambda *a, **k: subprocess.CompletedProcess(a, 1)
+    )
+    assert missing.status == "WARN"
+    assert "docker compose pull" in missing.detail
