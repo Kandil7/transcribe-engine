@@ -1121,3 +1121,55 @@ Branch: feat/S20-pipeline-metrics   Merged: PR #86
 - Not run: `make demo` on a real clip. `v0.3.0-local` is not tagged. Blocked on R-017.
 - Two containers from the earlier clean-clone test were stopped (not removed) to free the project's ports.
 
+
+## Local operation, 2026-11-28 to 2026-11-29: the clip, folders, links and the playlist run
+Branches and PRs: #93 to #103 (listed in PROGRESS.md). Tag `v0.3.0-local` pushed at `ab8460e`.
+
+**The 81-minute clip (the milestone demo).** Job `5b6461a3…` completed on the GPU worker in WSL, with no warnings:
+9,714 words; 1,556 subtitle cues, the last ending at 01:21:29; 2,190 right-to-left marks in the SRT. The output folder
+`out/001_288446_846432_Moqadimet_Ibn_Khaldoun_001--5b6461a3/` has the JSON, TXT, SRT, VTT, chapters and a manifest with
+checksums, and `te outputs --verify` reports it OK. Two files in that folder were rewritten at 19:59 with different bytes
+(ASCII-escaped JSON, about twice the size). The checksums caught it. The server copies were restored; the writer was not
+identified (no matching process was running).
+
+**What blocked the GPU, in order of discovery.**
+1. CUDA out-of-memory with 10 to 12 GB of VRAM free, on a single 30-second chunk. A process probe allocated tensors until
+   about 7.5 GB and then failed with 8.5 GB free. The cause was Windows commit: GPU memory under WSL is backed by committed
+   memory, and commit was at 43 to 47 of 48 GB. Raising the page file to 32 GB initial and 48 GB maximum fixed it (D-102).
+2. Up to 32 model calls at once shared one model; each held decoder memory. Fixed by one call at a time (D-096, PR #96).
+3. The native Windows GPU worker crashed with access violation `0xC0000005` when the CPU worker ran alongside it (D-078).
+   The GPU worker moved to WSL2.
+4. A database outage stopped the worker process, and `make dev` then stopped the other processes. Fixed by waiting out
+   connection errors and restarting crashed processes (D-097, PR #96).
+5. The S3 client kept 10 connections; 32 chunk reads reconnected constantly. Pool set to 64 (PR #98).
+
+**Folder runs, links and outputs.** `te transcribe-dir` (D-098, PR #99) runs one job at a time, skips files with a completed
+output folder, and goes on after a failure. `te fetch` (D-099, PR #101) uses yt-dlp (Unlicense) for a video or a playlist,
+audio only, converted to MP3. `te outputs --verify` and `--index` (D-095, PR #95, PR #100).
+
+**Found and fixed during the playlist run.**
+- Arabic titles crashed a folder run whose output was redirected: stdout used cp1252 (D-100, PR #102).
+- A failed job left no trace of its reason (D-101, PR #103).
+- My own mistake: several shell commands put decision text in backticks inside double-quoted strings, and the shell ran
+  it. That damaged D-095 and started a stack once. D-095 was repaired (PR #95). Later writes used script files.
+
+**The YouTube playlist** (https://youtube.com/playlist?list=PLuMb272uIN_TodIjkwktMueyJ4vT4NaSy): 160 videos, all
+downloaded (about 3 GB, MP3). Transcription is running one file at a time. At the last check: 9 complete, 1 failed,
+1 in progress. About 7 minutes per file. The failed file is `1ee2c9c0…`, failed with `INTERNAL` before the reason was
+logged. It will be rerun once the workers run the logging change.
+
+**The Ibn Khaldoun audio folder** (`midad_ibn_khaldoun/audio`, 111 files, 3.5 GB) is queued to start after the playlist,
+into `out/midaa_ibn_khaldoun` (the spelling given by the owner; the source folder is spelled `midad`). File 001 is in both
+folders, since it was transcribed earlier into `out/`.
+
+**Tests and checks.** `make check`: 463 passed, 2 skipped at PR #103. `make itest` (Docker, local): 135 passed.
+
+**Open.**
+- The failed playlist job `1ee2c9c0…`: rerun and read the logged reason.
+- RAG (S18): built, but no transcript is indexed and search is off. Choosing the embedder is R-009.
+- GPU ASR runs one chunk at a time. Batching chunks is the next speed step (about 3 to 4 times faster is plausible, not
+  measured).
+- A Hermes process on this machine also submitted the clip and other jobs earlier (for example `39829c1e…`). Check whether
+  it should keep running.
+- The API key used in these sessions was in chat and in command history. Rotate it.
+- The `.env` and `.env.local` files in both repos were not read or deleted.

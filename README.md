@@ -71,7 +71,8 @@ Each slice (S00–S22) is in [`specs/`](specs/). The tracked state is in
 | Subtitles, formats, profiles (S15) | Done except the render cache and a viewer test of reading speed |
 | Accuracy evaluation (S16) | Harness built; **no human reference transcripts yet**, so accuracy is unmeasured |
 | Diarization (S17) | Port, assignment and Sortformer adapter built; NeMo not installed; accuracy unmeasured |
-| RAG search (S18) | Built and tested on Postgres (pgvector, RLS). Embedder bge-m3 runs locally behind `TE_SEARCH_ENABLED`; retrieval quality on real Arabic questions is unmeasured (R-009) |
+| RAG search (S18) | Built and tested on Postgres (pgvector, RLS). Embedder bge-m3 runs locally behind `TE_SEARCH_ENABLED`. **No transcript is indexed yet** (the index is empty), and search is off on this machine. Retrieval quality on real Arabic questions is unmeasured (R-009) |
+| Folders, links and operations (repo) | `te transcribe-dir`, `te fetch` (yt-dlp, Unlicense), output checksums with `te outputs --verify`, and a worker that waits out database outages and a `make dev` that restarts a crashed process. Described below and in [`docs/BUILD_LOG.md`](docs/BUILD_LOG.md) |
 | Analytics and chapters (S19) | Speaker analytics and chapters by rule served by the API. Summaries, entities and questions need an LLM, which is not built (D-081) |
 | Outbox, webhooks, observability (S20) | Done, with stage spans for the main stages |
 | Deletion and retention (S21) | Built and tested; legal review and region pinning open |
@@ -146,6 +147,35 @@ This uploads the file, waits for the job, and writes every format into `out/<cli
 > **Windows:** use Git Bash or PowerShell with `make` available. `make seed` keeps the key in `.env.local`,
 > which is git-ignored and never read back by the tools.
 
+### Running a folder or a playlist on this machine
+
+This is the setup that transcribed a full 81-minute lecture and a 160-video playlist. The API and the CPU
+worker run on Windows; the GPU worker runs in WSL2 (D-078), and both use the same Postgres and MinIO containers.
+
+1. **Memory.** Set the page file to 32 GB initial and 48 GB maximum (System, Advanced, Performance, Virtual memory)
+   and restart. Check with `Get-CimInstance Win32_PageFileSetting`.
+2. **Containers.** Start Docker Desktop, then `docker compose up -d --wait` in the repo. Postgres and MinIO should
+   report healthy.
+3. **API and CPU worker** (two terminals, or background tasks):
+   `uv run python -m uvicorn transcribe_engine.api_server:create --factory --host 127.0.0.1 --port 8000 --no-access-log`
+   and `uv run python -m transcribe_engine.worker cpu`.
+4. **GPU worker in WSL.** The WSL copy of the repo must be on the same commit, with `uv sync` done, the CUDA torch
+   build installed, and the Whisper turbo model in its Hugging Face cache (copy it from the Windows cache, which avoids
+   symlink problems). FFmpeg comes from the conda environment. Start it with a short, explicit PATH, so the Windows
+   PATH (which contains `Program Files (x86)`) is not passed through:
+   `wsl -d Ubuntu-24.04 -- /usr/bin/env -i HOME=$HOME PATH=$HOME/.local/bin:$HOME/miniconda3/envs/transcribe-engine/bin:/usr/bin:/bin bash -c "cd ~/transcribe-engine && exec uv run python -m transcribe_engine.worker gpu"`
+   (with `MSYS_NO_PATHCONV=1` in Git Bash, so the paths are not rewritten).
+5. **Run.** With the key in `TE_API_KEY` (from `te seed`; do not paste it into logs or commands you share):
+   `uv run te transcribe-dir <folder> --formats json,txt,srt,vtt --chapters --out out`, or
+   `uv run te fetch "<link>" --to downloads` and then the same command on `downloads/`.
+6. **Watch.** The batch prints one line per file and a summary. Job states are in the `jobs` table
+   (`docker exec transcribe-engine-postgres-1 psql -U te -d transcribe`). A failed job shows `INTERNAL`
+   and, since PR #103, its reason is in the worker log.
+7. **Check the results.** `uv run te outputs --verify` should report every folder OK.
+
+A batch can be stopped between files, and a rerun skips every file whose output folder has a completed manifest.
+A job that finished on the server while its client was stopped has no output folder, so it is transcribed again.
+
 ### Running the GPU stack on Windows: use WSL2 (D-078)
 
 > [!IMPORTANT]
@@ -193,6 +223,9 @@ uv run te subtitles <job id> --format vtt --profile youtube --numerals arabic_in
 | `doctor` | Checks Python, uv, FFmpeg, Docker, Postgres, MinIO, the API, the key and the model caches. Exit 1 only on a failure. |
 | `up`, `down`, `migrate`, `seed`, `dev` | The local stack, as in `make`. |
 | `transcribe FILE` | Uploads, waits (with progress), and saves the formats you ask for. Options: `--formats`, `--profile`, `--numerals`, `--chapters`, `--out`, `--language`, `--engine`, `--diarization`, `--speakers`, `--no-wait`. |
+| `transcribe-dir FOLDER` | Transcribes every audio or video file in the folder, one job at a time, in name order. `--recursive` for subfolders, `--force` to redo files that are already complete, `--stop-on-error` to stop at the first failure. Same options as `transcribe`. Exits 1 if any file failed. |
+| `fetch URL` | Downloads the audio of a video or playlist with yt-dlp into `--to` (default `downloads/`). `--single` takes only the video; `--transcribe` runs `transcribe-dir` on the folder afterwards. |
+| `outputs` | Lists the job folders. `--verify` checks every file against its SHA-256 and exits 1 on a missing or changed file. `--index` rewrites `out/INDEX.md`. |
 | `status`, `wait`, `cancel`, `delete` | Job state, waiting, cancelling, and deletion (asks first unless `--yes`). |
 | `result`, `subtitles`, `chapters` | The transcript (`json`, `canonical`, `txt`, `md`, `csv`), subtitles (`srt`, `vtt`), and chapters (`json`, `youtube`). Print to stdout, or save with `-o`. |
 | `search`, `index`, `chunks` | Search the indexed transcripts (the search switch must be on), index a job, and list its chunks. |
@@ -442,7 +475,15 @@ Excluded on purpose: torchaudio MMS_FA (CC-BY-NC, non-commercial, D-070) and Sor
   reference set. Until it runs, the vLLM engine refuses text without word times rather than returning silence.
 - **Diarization** has a port, assignment and an adapter, but no NeMo loader, no speaker-count input and no
   accuracy check.
-- **Local speed:** about 14 seconds per two-second clip on CPU.
+- **Local speed:** on the GPU in WSL, about 6 to 7 minutes of processing per 20-minute lecture (measured on a
+  YouTube playlist run). The model runs one call at a time (D-096), so batching chunks is the next speed step.
+- **Windows memory:** the stack needs a page file of at least 32 GB initial and 48 GB maximum. With the default
+  (8 to 16 GB), workers fail with `MemoryError`, and CUDA allocations fail while VRAM is free, because Windows
+  backs GPU memory with committed memory.
+- **Native Windows GPU:** the GPU worker crashes with an access violation when the CPU worker runs alongside it
+  (D-078). Run the GPU worker in WSL.
+- **Failed jobs:** a job that fails permanently is recorded as `INTERNAL`. The worker logs the job id, the error
+  type and its message (PR #103), but a job that failed before that change has no logged reason.
 - **Search** (S18): no reranker (D-080). Ranking needs the query's words to match, and vectors only reorder those
   matches (D-086), so a synonym with no shared word is not found. Topic boundaries are not detected in v1 (D-088).
   Indexing runs in the request (D-089). Retrieval quality is unmeasured (R-009).
