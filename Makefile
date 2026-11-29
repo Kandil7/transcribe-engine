@@ -14,6 +14,10 @@ setup: ## Install deps and git hooks
 gpu-torch: ## Install the CUDA 12.6 torch build for this machine's Quadro RTX 5000 (D-073, local only)
 	uv pip install --python .venv --index-url https://download.pytorch.org/whl/cu126 "torch==2.14.1"
 
+offline-sync: ## Rebuild the environment from local caches only (no network), CUDA torch included
+	uv sync --frozen --offline --all-groups --extra ml
+	uv pip install --python .venv --offline --index-url https://download.pytorch.org/whl/cu126 "torch==2.14.1"
+
 gpu-check: ## Check that torch sees the GPU and computes a half-precision product correctly
 	$(UV) python -c "import torch; assert torch.cuda.is_available(), 'CUDA not available'; a=torch.ones(64,64,device='cuda',dtype=torch.float16); total=float((a@a).float().sum()); assert total == 64**3, total; print(torch.cuda.get_device_name(0), 'OK', total)"
 

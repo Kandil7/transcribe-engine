@@ -23,6 +23,9 @@ PORT_TIMEOUT_S = 1.0
 LOCAL_SERVICES = (("Postgres", 5432), ("MinIO", 9000))
 ASR_MODEL_DIR = "models--openai--whisper-large-v3-turbo"
 SEARCH_MODEL_DIR = "models--BAAI--bge-m3"
+ALIGNER_MODEL_DIR = "models--parseh--aligner-ar"
+# The Docker images the compose file uses. Once present, the stack starts with no network.
+LOCAL_IMAGES = ("pgvector/pgvector:pg16", "cgr.dev/chainguard/minio:latest")
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,25 @@ def check_model_cache(env: Mapping[str, str], directory: str, label: str, need: 
     return CheckResult(label, "WARN", f"not in the local cache; {need}")
 
 
+def check_image(
+    image: str,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+) -> CheckResult:
+    """Whether a Docker image is already on this machine. Pulling needs the network once."""
+    try:
+        done = run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            timeout=DOCKER_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return CheckResult(image, "WARN", "Docker did not answer; the image cannot be checked")
+    if done.returncode == 0:
+        return CheckResult(image, "OK", "present locally; no network needed to start it")
+    return CheckResult(image, "WARN", "not on this machine; run `docker compose pull` once, online")
+
+
 def check_api(api_url: str, api_key: str | None, client: httpx.Client | None = None) -> CheckResult:
     http = client or httpx.Client(timeout=5.0)
     try:
@@ -126,5 +148,9 @@ def run_checks(
             lambda: check_model_cache(
                 environment, SEARCH_MODEL_DIR, "Search model", "search stays off until it is cached"
             ),
+            lambda: check_model_cache(
+                environment, ALIGNER_MODEL_DIR, "Aligner model", "word times need it (see README)"
+            ),
+            *(lambda image=image: check_image(image) for image in LOCAL_IMAGES),
         ]
     return [check() for check in checks]
