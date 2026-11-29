@@ -201,6 +201,38 @@ make gpu-check    # prints the GPU name and runs a small half-precision product 
 Run `make gpu-torch` again after any `uv sync`, because sync restores the lock file's CPU build. The
 Whisper adapter uses CUDA automatically when torch sees a GPU (`TE_ASR_DEVICE` overrides this).
 
+## Offline operation
+
+Once the machine is set up, transcription, search, the database and the object store run with no network.
+Setup itself needs the network, once.
+
+**One-time setup (online):**
+
+1. `make setup-ml` and `make gpu-torch`: the ML packages and the CUDA torch build (D-073).
+2. `docker compose pull`: the Postgres (pgvector) and MinIO images. Check with `te doctor`.
+3. Download the models into the Hugging Face cache: Whisper large-v3-turbo (`openai/whisper-large-v3-turbo`),
+   `BAAI/bge-m3` for search, and the Arabic aligner (`parseh/aligner-ar`). Silero VAD ships inside its package.
+4. In WSL (for the GPU worker), do the same steps in the WSL copy of the repo, and copy the Whisper turbo model into
+   its cache (D-078).
+
+**Then, with no network:**
+
+- `make offline-sync` rebuilds the environment from the local caches, and restores the CUDA torch build. It is the
+  offline form of `make setup-ml` followed by `make gpu-torch` (in WSL, the same two commands with `--offline`).
+- `uv run te doctor` lists each dependency as OK or WARN. Offline, the expected result is OK for the tools, the
+  models, and both images. Services show WARN until `te up` or `te dev` starts them.
+- Every model loader reads only from the local cache (`local_files_only`), so a missing model is a clear error and
+  not a download attempt. A test checks the aligner (`tests/unit/infrastructure/test_offline_loaders.py`).
+
+**Not offline, by design:**
+
+- `te fetch` downloads from YouTube (or any site yt-dlp supports). It needs the network.
+- Webhooks (outbound HTTPS to the destinations you configure).
+- First-time setup, and any model you have not downloaded.
+
+**Verified:** the offline sync and the CUDA restore were run on Windows with no network (`make offline-sync`, exit 0;
+the GPU is visible afterwards). A full transcription with the network physically disconnected was not run.
+
 ## Command line (`te`)
 
 `make setup` installs a `te` command in the project's environment. Run it with `uv run te …`, or activate
