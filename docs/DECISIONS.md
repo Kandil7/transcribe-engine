@@ -1525,3 +1525,35 @@ Rationale: yt-dlp is the maintained downloader for the sites people use; audio-o
 the same input transcribe-dir already handles, so the transcription path does not change.
 Reversibility: easy (remove the command and the dependency). Confidence: high for the code, medium for site support,
 which changes with the sites.
+
+
+## D-100 — The CLI writes UTF-8 to its output streams
+Date: 2026-11-29 · Slice: repo · Status: decided · Review: none
+Context: on Windows, a redirected stdout uses the legacy code page cp1252, which cannot encode Arabic. A folder run printed
+the first Arabic title, raised UnicodeEncodeError, and stopped before any upload (found on the first playlist run).
+Decision: `te` sets stdout and stderr to UTF-8 (errors replaced) when it starts. A stream that cannot be reconfigured is
+left alone, so tests with StringIO are unaffected.
+Rationale: titles are the normal content of a folder run, so they must print on every console and in every pipe. Replacing
+errors keeps one odd character from ending a long run.
+Reversibility: easy. Confidence: high.
+
+## D-101 — A failed job's reason is logged, with its job id
+Date: 2026-11-29 · Slice: repo · Status: decided · Review: none
+Context: the worker records a failed job as INTERNAL (permanent) or retries it (transient), but logged nothing about the
+reason. A job that failed in the playlist run could not be diagnosed.
+Decision: the worker loop logs one warning for each failure it records: the job id, the error type and its message. Adapters
+keep audio and transcript text out of messages (CLAUDE.md), so the log stays content-free.
+Rationale: without the reason, a failure rate can be measured but not fixed. This costs one log line per failure.
+Not done: the failed job from before this change (1ee2c9c0…) has no logged reason; it is rerun after the change is deployed.
+Reversibility: easy. Confidence: high.
+
+## D-102 — Run the GPU worker in WSL; the API and the CPU worker on Windows
+Date: 2026-11-29 · Slice: repo · Status: decided · Review: none
+Context: D-078 moved the stack to WSL2, but in practice the API and the CPU worker run well on Windows, where the repo
+is, and only the GPU worker crashed when it shared Windows with the CPU worker. Native CUDA allocations on Windows are backed
+by committed memory, so the GPU worker needs a page file of 32 GB initial and 48 GB maximum.
+Decision: the API and the CPU worker run natively on Windows. The GPU worker runs in WSL2 (Ubuntu 24.04) against the Postgres
+and MinIO containers through localhost. The WSL repo is updated with git and must be on the same commit.
+Rationale: it is the configuration that ran the 81-minute clip and the playlist without the native GPU crash. It needs no
+code change beyond the worker split that already exists (the queue is shared through Postgres).
+Reversibility: easy (one command per process). Confidence: medium (one machine, two long runs).

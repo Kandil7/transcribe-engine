@@ -29,3 +29,27 @@ Kept in sync with `.autopilot/state.json` by the autopilot. Status: `todo` · `i
 | 21 | S19 | Enrichment | partial | — | 8086ae8 (PR #81) | — | Speaker analytics, snapping, verified entities, failure isolation (AC-1 to AC-5, earlier). Chapters by rule at the pauses, artifacts table (migration 0012), GET chapters with a YouTube format (AC-6, D-090). Summaries, entities and questions need an LLM, not built (D-081, R-010); the Enricher port stays unwired. |
 | 22 | S21 | Privacy, retention, deletion | partial | — | (see PR #47) | — | PR #47. DeleteJobData removes a job's audio, rows, unshared result and unused upload, with a content-free audit row (AC-1, AC-2, AC-3, AC-5 on Postgres and MinIO). Retention sweep per tenant (AC-4 on fakes and on Postgres). Sweeper worker role processes DELETE requests and the daily sweep. Per-job isolation (D-060). Legal review and region pinning open (R-011). Follow-ups: cross-tenant result reuse (pre-existing), embeddings deletion when RAG storage lands. |
 | 23 | S22 | Corrections and training export | partial | — | a45c267 (PR #82) | — | Edit model, timing merge, diff, consented manifest, SQL versions and endpoint (earlier). Segment re-alignment with the wav2vec2 aligner behind TE_REALIGN_ENABLED (R-005, D-092). A corrected version is re-indexed by the caller (D-085). Events (S20) not wired. Training export waits for the privacy decision (R-013). |
+
+## Since 2026-11-28: local operation
+
+Merged to `main`, in order (see [`BUILD_LOG.md`](BUILD_LOG.md) for the reasons):
+
+| PR | What |
+|---|---|
+| #93 | VAD runs over ten-minute windows, not the whole file |
+| #94 | Upload streams close on failure; locked scratch files do not fail the job |
+| #95 | Output checksums, `te outputs --verify`, `out/INDEX.md`, one demo path (D-095) |
+| #96 | One model call at a time; workers wait out a database outage; `make dev` restarts a crashed process (D-096, D-097) |
+| #97 | Test warning cleanup |
+| #98 | S3 connection pool sized to the chunk reads; search port parameter named `query` |
+| #99 | `te transcribe-dir`: folder runs (D-098) |
+| #100 | Index table separator (markdownlint) |
+| #101 | `te fetch`: yt-dlp links and playlists (D-099) |
+| #102 | CLI output as UTF-8, so Arabic titles do not stop a folder run |
+| #103 | A failed job's reason is logged with its job id |
+
+- **Tag:** `v0.3.0-local` points at `ab8460e` and is pushed. It was created after the 81-minute clip transcribed.
+- **Runs in progress (not yet complete):** a 160-video YouTube playlist (`downloads/playlist-PLuMb272uIN`), and a
+  queued transcription of 111 files in `midad_ibn_khaldoun/audio`, into `out/midaa_ibn_khaldoun`.
+- **Open:** one playlist file (`1ee2c9c0…`) failed with `INTERNAL` before the reason was logged; it will be rerun.
+  Search is off, and no transcript is indexed (S18).
