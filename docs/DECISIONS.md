@@ -1557,3 +1557,20 @@ and MinIO containers through localhost. The WSL repo is updated with git and mus
 Rationale: it is the configuration that ran the 81-minute clip and the playlist without the native GPU crash. It needs no
 code change beyond the worker split that already exists (the queue is shared through Postgres).
 Reversibility: easy (one command per process). Confidence: medium (one machine, two long runs).
+
+
+## D-103 — Offline operation: local caches only, checked by te doctor, rebuilt by make offline-sync
+Date: 2026-11-29 · Slice: repo · Status: decided · Review: none
+Context: the project should run with no network once set up. Two problems were found. The aligner loader called
+snapshot_download without local_files_only, so it checked the network even when the model was cached. A plain uv sync
+also dropped the ml extra and the CUDA torch build, so an offline rebuild could not restore them.
+Decision: every model loader uses local_files_only (the aligner was the last one). te doctor reports the aligner model and
+the Docker images present on the machine. make offline-sync rebuilds the environment with uv sync --offline and then
+restores torch 2.14.1 (CUDA 12.6) from the uv cache, using the same index URL the build came from. Network-dependent
+features stay network-dependent: te fetch and webhooks.
+Rationale: an offline machine must fail clearly when a model is missing, not wait on a network call. A rebuild must not
+depend on the network, and the doctor makes the missing pieces visible before a run.
+Not done: a full transcription with the network physically disconnected has not been run. The offline sync was run on
+Windows (exit 0, CUDA visible afterwards); the WSL environment is rebuilt online and its offline sync is checked
+separately.
+Reversibility: easy. Confidence: high for the loaders and the doctor, medium for the rebuild (the cache must be complete).
